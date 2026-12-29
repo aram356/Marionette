@@ -365,7 +365,7 @@ If any of this fails, stop and go back to the design with the figures.
 
 - [ ] **Step 4: Use it**
 
-In the app, on an iPad or its simulator, against the same Mac in Low Data: type a paragraph, drag a window, select text, scroll a long page, change to Adaptive and back, leave the app for a minute and return. Expected: nothing stays out of date on the screen. Write down how the motion feels.
+In the app, on an iPad or its simulator, against the same Mac in Low Data: type a paragraph, drag a window, select text, scroll a long page, change to Adaptive and back, leave the app for a minute and return. Expected: nothing stays out of date on the screen. Write down how the motion feels. Do the same over a phone's cellular connection if the Mac can be reached that way; if not, report it as not tested.
 
 - [ ] **Step 5: Write down the protocol facts**
 

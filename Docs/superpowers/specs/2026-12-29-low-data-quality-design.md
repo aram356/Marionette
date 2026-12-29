@@ -43,6 +43,10 @@ The bold row is this design. "One pixel armed" is explained under [Design](#desi
   text.
 - **Switching in a session saves as much.** A session that began in Adaptive and changed to Low Data took
   6.9 Mbit/s for scrolling: arming one pixel replaces the arming of the whole picture.
+- **On a connection held to 4 Mbit/s, pictures do not queue up.** Both qualities filled it, in one run each.
+  Low Data showed 3.2 complete pictures a second while scrolling, against 1.5 in Adaptive, and 1.8 against
+  3.0 in the animation. After the test app quit, the last complete picture came after 1.8 s, against 1.6 s
+  without the limit.
 - **Asking again does no harm.** With a request repeated after 200 ms without an answer, 42 times in one
   run, the Mac sent no more pictures than otherwise.
 
@@ -137,6 +141,8 @@ and Full are otherwise untouched.
 
 - **One Mac was measured.** Another macOS version, or a Mac with Apple silicon in Standard mode, may save
   less.
+- **Slow connections were barely tried.** The 4 Mbit/s runs are one for each quality, without the longer round
+  trip of a cellular network. A connection that is always full carries no less data with Low Data.
 - **Nobody has used it yet.** The motion may prove too choppy. The time is one constant, so changing it is
   cheap: 250 ms took about 30 % less for scrolling than 125 ms.
 - **A computer saved with Low Data cannot be read by an older version of the app**, which matters only to
