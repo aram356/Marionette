@@ -10,9 +10,13 @@ import RemoteDesktopCore
 @Observable
 public final class LibraryModel {
     public enum DiscoveryState: Sendable, Hashable {
-        /// Not looking (yet).
+        /// Not asked to look (yet).
         case idle
+        /// Looking, with the first answers still on their way.
         case searching
+        /// The first answers have had their time. Later ones still show up for as long as the search
+        /// runs; see ``LibraryModel/searchesContinuously``.
+        case searched
         /// The app is not allowed to use the local network.
         case denied
     }
@@ -31,26 +35,73 @@ public final class LibraryModel {
 
     public private(set) var records: [ComputerRecord] = []
     public private(set) var discoveryState: DiscoveryState = .idle
+    /// A search is made when the app is launched, once it is in front. Kept between launches, and
+    /// first applies to the next one. ``searchesContinuously`` includes it.
+    public var searchesAtLaunch: Bool {
+        didSet { defaults?.set(searchesAtLaunch, forKey: Self.searchesAtLaunchKey) }
+    }
+    private static let searchesAtLaunchKey = "library.searchesAtLaunch"
+    /// A search runs for as long as the app does, from the moment this is turned on or the app is
+    /// launched. Looking again interrupts it for a fresh start. Without it a search lasts 10 s. Kept
+    /// between launches.
+    public var searchesContinuously: Bool {
+        didSet {
+            guard searchesContinuously != oldValue else { return }
+            defaults?.set(searchesContinuously, forKey: Self.searchesContinuouslyKey)
+            if !searchesContinuously {
+                // One whose first answers are still on their way gets the time of any other search.
+                if discoveryState == .searching { limitSearch() } else { endSearch() }
+            } else if discoveryTask == nil {
+                startDiscovery()
+            } else {
+                searchLimitTask?.cancel()
+            }
+        }
+    }
+    private static let searchesContinuouslyKey = "library.searchesContinuously"
+
+    /// How long the first answers get. Machines that are awake answer well within it.
+    private static let firstAnswersTime = Duration.seconds(1.5)
+    /// How long a search that is not continuous lasts. ``BonjourDiscoveryProvider`` gives a machine
+    /// 5 s to say where it is and asks again 2 s later; this leaves time for the second answer.
+    private static let searchTime = Duration.seconds(10)
+
+    /// What the library shows as on the network.
     private var found: [DiscoveredComputer] = []
+    /// The latest report of the search that is running.
+    @ObservationIgnored private var reported: [DiscoveredComputer] = []
 
     private let repository: ComputerRepository
     private let secrets: any SecretStore
     private let discovery: any DiscoveryProvider
     private let clock: any AppClock
     private let owner: OwnerAuthentication
+    private let defaults: UserDefaults?
     private var discoveryTask: Task<Void, Never>?
+    /// Ends ``DiscoveryState/searching``.
+    private var firstAnswersTask: Task<Void, Never>?
+    /// Ends a search that is not continuous.
+    private var searchLimitTask: Task<Void, Never>?
+    /// The app has been in front since it was launched.
+    @ObservationIgnored private var hasBeenInFront = false
+    /// The app stopped being in front during a search.
+    @ObservationIgnored private var wasInterrupted = false
     /// Identifiers of computers with an open session; supplied by the session store.
     public var activeComputerIDs: Set<UUID> = []
 
+    /// `defaults` keeps the library's settings; without it they last as long as the model.
     public init(
         repository: ComputerRepository, secrets: any SecretStore, discovery: any DiscoveryProvider, clock: any AppClock,
-        owner: OwnerAuthentication = .simulated
+        owner: OwnerAuthentication = .simulated, defaults: UserDefaults? = nil
     ) {
         self.repository = repository
         self.secrets = secrets
         self.discovery = discovery
         self.clock = clock
         self.owner = owner
+        self.defaults = defaults
+        searchesAtLaunch = defaults?.bool(forKey: Self.searchesAtLaunchKey) ?? false
+        searchesContinuously = defaults?.bool(forKey: Self.searchesContinuouslyKey) ?? false
         reload()
     }
 
@@ -145,53 +196,106 @@ public final class LibraryModel {
         return found.filter { !savedHosts.contains($0.host.lowercased()) }
     }
 
-    /// Starts looking for machines, if not looking already. The first call makes the system ask for
-    /// Local Network access.
+    /// Looks for machines from scratch. Only something the person does, or has turned on, may call
+    /// this: the first search makes the system ask for Local Network access. What an earlier search
+    /// found stays until the first answers have had their time, so the cards do not blink.
     public func startDiscovery() {
-        guard discoveryTask == nil else { return }
+        cancelDiscovery()
         discoveryState = .searching
         discoveryTask = Task { [weak self, discovery, clock] in
-            for await event in discovery.browse() {
-                guard let self, !Task.isCancelled else { return }
-                switch event {
-                case .results(let computers):
-                    self.found = computers
-                case .permissionDenied:
-                    self.found = []
-                    self.discoveryState = .denied
-                    self.discoveryTask = nil
-                    return
+            while !Task.isCancelled {
+                for await event in discovery.browse() {
+                    guard let self, !Task.isCancelled else { return }
+                    switch event {
+                    case .results(let computers):
+                        self.show(computers)
+                    case .permissionDenied:
+                        self.stopDiscovery()
+                        self.discoveryState = .denied
+                        return
+                    }
                 }
+                // Browsing stopped by itself (the network went away, or the system dropped it while
+                // the app was in the background). Look again in a moment.
+                try? await clock.sleep(for: .seconds(2))
+                guard self != nil else { return }
             }
-            // Browsing stopped by itself (the network went away, or the system dropped it while the
-            // app was in the background). Look again in a moment; until then this task still counts
-            // as the search, so nothing starts a second one.
-            try? await clock.sleep(for: .seconds(2))
+        }
+        firstAnswersTask = Task { [weak self, clock] in
+            try? await clock.sleep(for: Self.firstAnswersTime)
             guard let self, !Task.isCancelled else { return }
-            self.discoveryTask = nil
-            self.startDiscovery()
+            self.discoveryState = .searched
+            self.found = self.reported
+        }
+        if !searchesContinuously { limitSearch() }
+    }
+
+    private func limitSearch() {
+        searchLimitTask = Task { [weak self, clock] in
+            try? await clock.sleep(for: Self.searchTime)
+            guard let self, !Task.isCancelled else { return }
+            self.endSearch()
         }
     }
 
-    /// Makes sure a search is running, as when the app comes back to the foreground. One that is
-    /// running is left alone; one that stopped is started again.
-    public func resumeDiscovery() {
-        guard discoveryState != .denied else { return }
-        startDiscovery()
+    /// Leaves the network alone and keeps what was found.
+    private func endSearch() {
+        discoveryTask?.cancel()
+        discoveryTask = nil
     }
 
-    /// Looks again from scratch (pull to refresh). Returns once the first answers have had a moment
-    /// to arrive, so the refresh indicator means something.
+    /// Tells the library whether the app is in front. The first time it is, the search of
+    /// ``searchesAtLaunch`` or ``searchesContinuously`` starts. A search cut short by leaving the app
+    /// starts over on return. The system's Local Network question, which can stay up for longer than
+    /// a search lasts, takes the app out of front as well.
+    public func appIsInFront(_ isInFront: Bool) {
+        guard isInFront else {
+            if discoveryState == .searching || (discoveryTask != nil && !searchesContinuously) { wasInterrupted = true }
+            return
+        }
+        let isDue = wasInterrupted || (!hasBeenInFront && (searchesAtLaunch || searchesContinuously))
+        hasBeenInFront = true
+        wasInterrupted = false
+        if isDue, discoveryState != .denied { startDiscovery() }
+    }
+
+    /// Looks again (pull to refresh), and returns once the first answers have had a moment to
+    /// arrive, so the refresh indicator means something.
     public func refreshDiscovery() async {
-        stopDiscovery()
         startDiscovery()
-        try? await clock.sleep(for: .seconds(1.5))
+        await firstAnswersTask?.value
     }
 
     public func stopDiscovery() {
-        discoveryTask?.cancel()
-        discoveryTask = nil
+        cancelDiscovery()
         found = []
         discoveryState = .idle
+    }
+
+    private func cancelDiscovery() {
+        discoveryTask?.cancel()
+        discoveryTask = nil
+        firstAnswersTask?.cancel()
+        firstAnswersTask = nil
+        searchLimitTask?.cancel()
+        searchLimitTask = nil
+        reported = []
+    }
+
+    /// A continuous search shows who is there now, any other all that it has found: it may end just
+    /// after browsing failed, which reports an empty network.
+    private func show(_ computers: [DiscoveredComputer]) {
+        reported = computers
+        if searchesContinuously, discoveryState == .searched {
+            found = computers
+            return
+        }
+        for computer in computers {
+            if let index = found.firstIndex(where: { $0.id == computer.id }) {
+                found[index] = computer
+            } else {
+                found.append(computer)
+            }
+        }
     }
 }

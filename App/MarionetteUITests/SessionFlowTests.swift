@@ -165,6 +165,7 @@ final class SessionFlowTests: XCTestCase {
     @MainActor
     func testConnectingToAFoundComputerAndSavingIt() {
         let app = XCUIApplication.marionette(scenario: "first-launch")
+        app.refreshLibrary()
         app.staticTexts["Add a Computer"].waitToExist()
         // What is behind the tip stays usable: tapping a Mac closes the tip and connects.
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Kitchen iMac")).firstMatch.waitToExist().tap()
@@ -256,9 +257,7 @@ final class SessionFlowTests: XCTestCase {
     func testAddingAComputerFromTheEmptyLibrary() {
         let app = XCUIApplication.marionette(scenario: "empty")
         app.staticTexts["No Computers"].waitToExist()
-        // The tip points at +, and + works at once while it does.
-        app.staticTexts["Add a Computer"].waitToExist()
-        app.buttons["Add Computer"].firstMatch.tap()
+        app.buttons["add-manually"].waitToExist().tap()
         let address = app.textFields["address"].waitToExist()
         XCTAssertFalse(app.buttons["Add"].isEnabled)
         address.tap()
@@ -266,6 +265,39 @@ final class SessionFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["Add"].isEnabled)
         app.buttons["Add"].tap()
         app.buttons["computer-studio-mac.local"].waitToExist()
+    }
+
+    /// Nothing is looked for at launch: that would ask for Local Network access unprompted.
+    @MainActor
+    func testTheLibraryLooksForComputersOnlyWhenAsked() {
+        let app = XCUIApplication.marionette(scenario: "first-launch")
+        let search = app.buttons["search-network"].waitToExist()
+        let found = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'discovered-'")).firstMatch
+        XCTAssertFalse(found.waitForExistence(timeout: 3))
+        // Nor does the tip point at +, which the empty library has a button for.
+        XCTAssertFalse(app.staticTexts["Add a Computer"].exists)
+        search.tap()
+        found.waitToExist()
+        // + works at once while the tip points at it.
+        app.staticTexts["Add a Computer"].waitToExist()
+        app.buttons["Add Computer"].firstMatch.tap()
+        app.textFields["address"].waitToExist()
+    }
+
+    @MainActor
+    func testSearchingAtStartupFindsComputersUnasked() {
+        let app = XCUIApplication.marionette(scenario: "first-launch", extra: ["-library.searchesAtLaunch", "YES"])
+        app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'discovered-'")).firstMatch.waitToExist()
+        XCTAssertFalse(app.buttons["search-network"].exists)
+    }
+
+    @MainActor
+    func testASearchThatFindsNothingSaysSo() {
+        let app = XCUIApplication.marionette(scenario: "empty")
+        app.buttons["search-network"].waitToExist().tap()
+        app.staticTexts["No Computers Found"].waitToExist()
+        XCTAssertTrue(app.buttons["search-network"].isEnabled)
+        XCTAssertTrue(app.buttons["refresh"].firstMatch.isEnabled)
     }
 
     /// The first time the folded toolbar's handle fades, a tip says how to get it back; a tap on the
@@ -412,6 +444,33 @@ final class SessionFlowTests: XCTestCase {
         for _ in 0..<4 where !automatically.isHittable { app.swipeUp() }
         automatically.waitToExist().tap()
         app.buttons["When You Paste"].waitToExist().tap()
+    }
+
+    @MainActor
+    func testSearchingUnaskedIsOffUntilTurnedOn() {
+        let app = XCUIApplication.marionette()
+        app.openSettings()
+        let atStartup = app.switches["search-at-startup"], continuously = app.switches["search-continuously"]
+        /// Taps again only if nothing came of it: the simulators lose a tap now and then.
+        func flip(_ setting: XCUIElement, to value: String) {
+            for _ in 0..<3 {
+                setting.switches.firstMatch.exists ? setting.switches.firstMatch.tap() : setting.tap()
+                let flipped = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", value), object: setting)
+                if XCTWaiter().wait(for: [flipped], timeout: 4) == .completed { return }
+            }
+            XCTFail("\(setting) did not turn to \(value)")
+        }
+        for _ in 0..<6 where !atStartup.isHittable { app.swipeUp() }
+        XCTAssertEqual(atStartup.waitToExist().value as? String, "0")
+        XCTAssertEqual(continuously.value as? String, "0")
+        flip(continuously, to: "1")
+        // A continuous search starts with the app, whatever was chosen for startup.
+        XCTAssertEqual(atStartup.value as? String, "1")
+        XCTAssertFalse(atStartup.isEnabled)
+        flip(continuously, to: "0")
+        XCTAssertEqual(atStartup.value as? String, "0")
+        flip(atStartup, to: "1")
+        XCTAssertEqual(continuously.value as? String, "0")
     }
 
     @MainActor

@@ -252,6 +252,16 @@
         }
       }
     },
+    "Add Manually" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "手动添加"
+          }
+        }
+      }
+    },
     "Address" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1692,6 +1702,16 @@
         }
       }
     },
+    "Local Network" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本地网络"
+          }
+        }
+      }
+    },
     "Local Network Access Is Off" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1972,6 +1992,16 @@
         }
       }
     },
+    "No Computers Found" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未找到电脑"
+          }
+        }
+      }
+    },
     "No Display to Show" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1998,16 +2028,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "没有已知主机"
-          }
-        }
-      }
-    },
-    "No Macs discovered on the network. To add one manually, tap +." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "未在网络上发现 Mac。要手动添加，请轻点 +。"
           }
         }
       }
@@ -2638,6 +2658,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Scroll Lock"
+          }
+        }
+      }
+    },
+    "Search at Startup" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "启动时搜索"
+          }
+        }
+      }
+    },
+    "Search Continuously" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "持续搜索"
+          }
+        }
+      }
+    },
+    "Search This Network" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "搜索此网络"
           }
         }
       }

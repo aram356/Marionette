@@ -281,6 +281,13 @@ import Testing
         #expect(library.items.first?.isOnline == false)
     }
 
+    @Test func aSearchThatFindsNothingEnds() async throws {
+        let (library, _) = try makeLibrary(discovery: SimulatedDiscoveryProvider(computers: [], delay: .milliseconds(5)))
+        await library.refreshDiscovery()
+        #expect(library.discoveryState == .searched)
+        #expect(library.discovered.isEmpty)
+    }
+
     @Test func deniedLocalNetworkIsReported() async throws {
         let (library, _) = try makeLibrary(discovery: SimulatedDiscoveryProvider(delay: .milliseconds(5), deniesPermission: true))
         library.startDiscovery()

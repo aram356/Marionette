@@ -15,6 +15,7 @@ final class LibraryDeleteTests: XCTestCase {
     func testTheDeleteQuestionAppearsAtTheComputerBeingDeleted() throws {
         let app = XCUIApplication.marionette()
         let saved = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'computer-'")).firstMatch.waitToExist()
+        app.refreshLibrary()
         let nearby = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'discovered-'"))
         XCTAssertTrue(nearby.firstMatch.waitForExistence(timeout: 10), "the scenario should show computers nearby")
         saved.press(forDuration: 1.0)

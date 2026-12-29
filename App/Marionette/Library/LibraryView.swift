@@ -8,7 +8,7 @@ import TipKit
 import UIKit
 import MarionetteKit
 
-/// Home: the saved computers, and the Macs found on the network.
+/// Home: the saved computers, and the Macs that a search of the network has found.
 struct LibraryView: View {
     let environment: AppEnvironment
 
@@ -30,6 +30,10 @@ struct LibraryView: View {
     private var sessions: SessionStore { environment.sessions }
     private var support: SupportPrompts { environment.support }
 
+    private var isSearching: Bool { library.discoveryState == .searching }
+    /// Nothing is saved and nothing found: the library offers the two ways to get a computer.
+    private var showsEmptyState: Bool { library.isEmpty && library.discovered.isEmpty }
+
     /// The library itself is what the person sees: no session and no sheet is over it.
     private var isInFront: Bool {
         sessions.presented == nil && editor == nil && helpTopic == nil && !showsSettings && !showsSSHKeys && !showsSupport
@@ -46,7 +50,8 @@ struct LibraryView: View {
                     BarButtonTip(
                         tip: addComputerTip,
                         itemTitle: String(localized: "Add Computer"),
-                        isActive: isInFront
+                        // The empty library has a button for the same thing.
+                        isActive: isInFront && !showsEmptyState
                     )
                 }
         }
@@ -86,7 +91,6 @@ struct LibraryView: View {
         .onChange(of: library.isEmpty, initial: true) { _, isEmpty in
             if !isEmpty { AddComputerTip.hasHadComputer = true }
         }
-        .task { library.startDiscovery() }
         // Asked for once only, so not before the scene is active: due from an earlier run, it would
         // otherwise be asked for while the app is still launching.
         .task(id: support.isReviewDue && isInFront && scenePhase == .active) {
@@ -94,18 +98,11 @@ struct LibraryView: View {
             requestReview()
             support.reviewRequested()
         }
-        // Restarts a search the system stopped while in the background or behind a session.
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active { library.resumeDiscovery() }
-        }
+        .onChange(of: scenePhase, initial: true) { _, phase in library.appIsInFront(phase == .active) }
         .onChange(of: sessions.presented == nil, initial: true) { _, showsLibrary in
-            if showsLibrary { library.resumeDiscovery() }
             CommandTargets.shared.library = showsLibrary ? LibraryActions(
-                newComputer: {
-                    addComputerTip.invalidate(reason: .actionPerformed)
-                    BarButtonTipPresenter.dismissShown { editor = library.editorForNewComputer() }
-                },
-                lookAgain: { Task { await library.refreshDiscovery() } },
+                newComputer: addComputer,
+                lookAgain: { library.startDiscovery() },
                 showSettings: { BarButtonTipPresenter.dismissShown { showsSettings = true } },
                 showSSHKeys: { BarButtonTipPresenter.dismissShown { showsSSHKeys = true } },
                 showHelp: { BarButtonTipPresenter.dismissShown { helpTopic = .enableScreenSharing } },
@@ -158,11 +155,9 @@ struct LibraryView: View {
                         }
                     }
                 }
-                switch library.discoveryState {
-                case .denied:
-                    if library.isEmpty { emptyState }
-                    localNetworkDenied
-                case .searching where !library.discovered.isEmpty:
+                if showsEmptyState { emptyState }
+                if library.discoveryState == .denied { localNetworkDenied }
+                if !library.discovered.isEmpty || (isSearching && !showsEmptyState) {
                     discoveryHeader
                     cardGrid {
                         ForEach(library.discovered) { computer in
@@ -178,8 +173,6 @@ struct LibraryView: View {
                             .accessibilityIdentifier("discovered-\(computer.name)")
                         }
                     }
-                default:
-                    if library.isEmpty { emptyState }
                 }
             }
             .padding(.horizontal)
@@ -203,10 +196,34 @@ struct LibraryView: View {
 
     private var emptyState: some View {
         ContentUnavailableView {
-            Label("No Computers", systemImage: "desktopcomputer")
-        } description: {
-            Text("No Macs discovered on the network. To add one manually, tap +.")
+            Label(library.discoveryState == .searched ? "No Computers Found" : "No Computers", systemImage: "desktopcomputer")
         } actions: {
+            VStack(spacing: 12) {
+                Button { library.startDiscovery() } label: {
+                    Label { Text("Search This Network") } icon: {
+                        // In the symbol's place and no larger, so that the button keeps its size.
+                        if isSearching {
+                            Image(systemName: "magnifyingglass").hidden()
+                                .overlay { ProgressView().controlSize(.small).tint(.secondary) }
+                        } else {
+                            Image(systemName: "magnifyingglass")
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent).tint(.prominentFill)
+                .disabled(isSearching)
+                .accessibilityIdentifier("search-network")
+                Button(action: addComputer) {
+                    Label("Add Manually", systemImage: "plus")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("add-manually")
+            }
+            .controlSize(.large)
+            // Both as wide as the longer title.
+            .fixedSize(horizontal: !dynamicTypeSize.isAccessibilitySize, vertical: false)
             Button("How to Turn On Screen Sharing") { BarButtonTipPresenter.dismissShown { helpTopic = .enableScreenSharing } }
         }
         .frame(maxWidth: .infinity)
@@ -235,20 +252,26 @@ struct LibraryView: View {
     }
 
     private var discoveryHeader: some View {
-        Text("On This Network")
-            .font(.title3.bold())
-            .padding(.top, library.isEmpty ? 0 : 8)
-            .accessibilityAddTraits(.isHeader)
+        HStack(spacing: 8) {
+            Text("On This Network")
+                .font(.title3.bold())
+                .accessibilityAddTraits(.isHeader)
+            if isSearching { ProgressView() }
+        }
+        .padding(.top, library.isEmpty ? 0 : 8)
     }
 
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         ToolbarItem(placement: .topBarTrailing) {
-            Button("Add Computer", systemImage: "plus") {
-                addComputerTip.invalidate(reason: .actionPerformed)
-                // The tip is a presented popover; the editor can only be presented once it is gone.
-                BarButtonTipPresenter.dismissShown { editor = library.editorForNewComputer() }
-            }
+            // Progress shows in the content: a spinner in place of the button leaves the strip that
+            // the bar's buttons stand in on the outer display of an iPhone Duo.
+            Button("Refresh", systemImage: "arrow.clockwise") { library.startDiscovery() }
+                .disabled(isSearching)
+                .accessibilityIdentifier("refresh")
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            Button("Add Computer", systemImage: "plus", action: addComputer)
         }
         ToolbarItem(placement: .topBarTrailing) {
             Button("Settings", systemImage: "gear") { BarButtonTipPresenter.dismissShown { showsSettings = true } }
@@ -262,6 +285,12 @@ struct LibraryView: View {
         Button("Duplicate", systemImage: "plus.square.on.square") { library.duplicate(item.id) }
         Divider()
         Button("Delete", systemImage: "trash", role: .destructive) { BarButtonTipPresenter.dismissShown { pendingDeletion = item } }
+    }
+
+    private func addComputer() {
+        addComputerTip.invalidate(reason: .actionPerformed)
+        // The tip is a presented popover; the editor can only be presented once it is gone.
+        BarButtonTipPresenter.dismissShown { editor = library.editorForNewComputer() }
     }
 
     private func showSupport() {
@@ -280,7 +309,7 @@ extension HelpTopic: @retroactive Identifiable {
     public var id: String { rawValue }
 }
 
-/// Points at + while there has never been a computer: the Macs nearby show up by themselves, but one
+/// Points at + beside the first Macs found nearby, while there has never been a saved computer: one
 /// elsewhere has to be added by its address.
 struct AddComputerTip: Tip {
     /// Set once any computer has been saved; the tip never comes back after that.

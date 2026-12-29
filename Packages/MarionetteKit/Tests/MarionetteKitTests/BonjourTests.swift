@@ -220,31 +220,217 @@ private final class ScriptedBrowser: BonjourBrowsing {
         #expect(browser.browsedTypes.count == 1)
     }
 
-    /// Sleeps a hundredth as long, so waits measured in seconds pass quickly.
+    /// Sleeps a twentieth as long, so waits measured in seconds pass quickly, and yet a busy machine
+    /// gets its answers in before a search ends.
     private struct QuickClock: AppClock {
         var now: Date { Date() }
         var uptime: Double { ProcessInfo.processInfo.systemUptime }
-        func sleep(for duration: Duration) async throws { try await Task.sleep(for: duration / 100) }
+        func sleep(for duration: Duration) async throws { try await Task.sleep(for: duration / 20) }
     }
 
     /// Regression: browsing the system stopped (in the background, say) left the library
     /// with nothing until a refresh, since a search that had ended still counted as running.
-    @Test func theLibraryLooksAgainWhenBrowsingStopsByItself() async throws {
+    ///
+    /// Six waits of 2 s also outlast the 10 s that a search which is not continuous gets.
+    @Test func aContinuousSearchLooksAgainWhenBrowsingStopsByItself() async throws {
         let browser = ScriptedBrowser(addresses: addresses)
-        let library = await LibraryModel(
+        let library = try await quickLibrary(browser)
+        await MainActor.run { library.searchesContinuously = true }
+        await eventually { browser.browsedTypes.count == 1 }
+        for count in 2...7 {
+            browser.send(.failed("the network went away"))
+            await eventually { browser.browsedTypes.count == count }
+        }
+        browser.advertise("Studio Mac")
+        try await waitUntil { library.discovered.map(\.host) == ["Studio-Mac.local"] }
+        #expect(browser.browsedTypes.count == 7)
+        await library.stopDiscovery()
+    }
+
+    @MainActor
+    private func quickLibrary(_ browser: ScriptedBrowser, defaults: UserDefaults? = nil) throws -> LibraryModel {
+        LibraryModel(
             repository: ComputerRepository(container: try ComputerRepository.makeContainer(inMemory: true)),
-            secrets: InMemorySecretStore(), discovery: BonjourDiscoveryProvider(browser: browser), clock: QuickClock()
+            secrets: InMemorySecretStore(), discovery: BonjourDiscoveryProvider(browser: browser), clock: QuickClock(), defaults: defaults
         )
+    }
+
+    @Test func aSearchLeavesTheNetworkAloneAfterAWhileAndKeepsWhatItFound() async throws {
+        let browser = ScriptedBrowser(addresses: addresses)
+        let library = try await quickLibrary(browser)
         await library.startDiscovery()
         await eventually { browser.browsedTypes.count == 1 }
-        browser.send(.failed("the network went away"))
+        browser.advertise("Studio Mac")
+        await eventually { browser.isStopped }
+        #expect(await library.discoveryState == .searched)
+        #expect(await library.discovered.map(\.host) == ["Studio-Mac.local"])
+        #expect(browser.browsedTypes.count == 1)
+    }
+
+    @MainActor
+    @Test func turningContinuousSearchOffEndsTheSearchAndIsRemembered() async throws {
+        let suite = "BonjourTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let browser = ScriptedBrowser(addresses: addresses)
+        let library = try quickLibrary(browser, defaults: defaults)
+        #expect(!library.searchesContinuously)
+        library.searchesContinuously = true
+        #expect(try quickLibrary(ScriptedBrowser(), defaults: defaults).searchesContinuously)
+        try await waitUntil { browser.browsedTypes.count == 1 }
+        browser.advertise("Studio Mac")
+        try await waitUntil { library.discoveryState == .searched && library.discovered.count == 1 }
+        #expect(!browser.isStopped)
+        library.searchesContinuously = false
+        try await waitUntil { browser.isStopped }
+        #expect(library.discovered.count == 1)
+        #expect(browser.browsedTypes.count == 1)
+        #expect(try !quickLibrary(ScriptedBrowser(), defaults: defaults).searchesContinuously)
+    }
+
+    @MainActor
+    @Test func searchingAtLaunchStartsOneSearchOnceTheAppIsInFrontAndIsRemembered() async throws {
+        let suite = "BonjourTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let first = try quickLibrary(ScriptedBrowser(), defaults: defaults)
+        #expect(!first.searchesAtLaunch)
+        first.appIsInFront(true)
+        #expect(first.discoveryState == .idle)
+        first.searchesAtLaunch = true
+        first.appIsInFront(false)
+        first.appIsInFront(true)
+        #expect(first.discoveryState == .idle, "the setting is for the next launch")
+
+        let browser = ScriptedBrowser(addresses: addresses)
+        let next = try quickLibrary(browser, defaults: defaults)
+        #expect(next.searchesAtLaunch)
+        next.appIsInFront(false)
+        #expect(next.discoveryState == .idle)
+        next.appIsInFront(true)
+        #expect(next.discoveryState == .searching)
+        try await waitUntil { browser.browsedTypes.count == 1 }
+        browser.advertise("Studio Mac")
+        // It ends as any other search does, and coming back to the app starts no second one.
+        try await waitUntil { browser.isStopped }
+        #expect(next.discovered.map(\.host) == ["Studio-Mac.local"])
+        next.appIsInFront(false)
+        next.appIsInFront(true)
+        #expect(next.discoveryState == .searched)
+        #expect(browser.browsedTypes.count == 1)
+    }
+
+    @MainActor
+    @Test func aContinuousSearchStartsWithTheAppAndGoesOnAfterLookingAgain() async throws {
+        let suite = "BonjourTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        try quickLibrary(ScriptedBrowser(), defaults: defaults).searchesContinuously = true
+
+        let browser = ScriptedBrowser(addresses: addresses)
+        let library = try quickLibrary(browser, defaults: defaults)
+        #expect(library.discoveryState == .idle)
+        library.appIsInFront(true)
+        try await waitUntil { browser.browsedTypes.count == 1 && library.discoveryState == .searched }
+        library.appIsInFront(false)
+        library.appIsInFront(true)
+        #expect(library.discoveryState == .searched, "it was never interrupted")
+
+        await library.refreshDiscovery()
+        try await waitUntil { browser.browsedTypes.count == 2 }
+        // Six waits of 2 s outlast the 10 s that any other search gets.
+        for count in 3...8 {
+            browser.send(.failed("the network went away"))
+            try await waitUntil { browser.browsedTypes.count == count }
+        }
+        browser.advertise("Studio Mac")
+        try await waitUntil { library.discovered.map(\.host) == ["Studio-Mac.local"] }
+        library.stopDiscovery()
+    }
+
+    /// The system's Local Network question outlasts a search that waits for its answer.
+    @Test func aSearchInterruptedByLeavingTheAppStartsOverOnReturn() async throws {
+        let browser = ScriptedBrowser(addresses: addresses)
+        let library = try await quickLibrary(browser)
+        await library.appIsInFront(false)
+        await library.appIsInFront(true)
+        #expect(await library.discoveryState == .idle, "returning starts no search that was not asked for")
+        await MainActor.run {
+            library.startDiscovery()
+            library.appIsInFront(false)
+        }
+        await eventually { browser.isStopped }
+        #expect(browser.browsedTypes.count == 1)
+        await library.appIsInFront(true)
         await eventually { browser.browsedTypes.count == 2 }
         browser.advertise("Studio Mac")
         try await waitUntil { library.discovered.map(\.host) == ["Studio-Mac.local"] }
-        // Coming back to the foreground leaves a running search alone.
-        await library.resumeDiscovery()
-        try await Task.sleep(for: .milliseconds(50))
-        #expect(browser.browsedTypes.count == 2)
+    }
+
+    /// A Mac that is slow to answer is only found late in the 10 s.
+    @Test func aSearchLeftAfterItsFirstAnswersStartsOverOnReturnToo() async throws {
+        let browser = ScriptedBrowser(addresses: addresses)
+        let library = try await quickLibrary(browser)
+        await library.startDiscovery()
+        try await waitUntil { browser.browsedTypes.count == 1 && library.discoveryState == .searched }
+        await library.appIsInFront(false)
+        await eventually { browser.isStopped }
+        await library.appIsInFront(true)
+        await eventually { browser.browsedTypes.count == 2 }
+        await library.stopDiscovery()
+    }
+
+    /// The provider reports an empty network when browsing fails.
+    @Test func aSearchKeepsWhatItFoundWhenBrowsingFails() async throws {
+        let browser = ScriptedBrowser(addresses: addresses)
+        let library = try await quickLibrary(browser)
+        await library.startDiscovery()
+        await eventually { browser.browsedTypes.count == 1 }
+        browser.advertise("Studio Mac")
+        try await waitUntil { library.discoveryState == .searched && library.discovered.count == 1 }
+        browser.send(.failed("the network went away"))
+        await eventually { browser.browsedTypes.count == 2 }
+        browser.advertise("Build Server")
+        try await waitUntil { library.discovered.map(\.host) == ["Studio-Mac.local", "build.local"] }
+        await library.stopDiscovery()
+    }
+
+    @MainActor
+    @Test func aComputerRenamedSinceTheLastSearchIsListedOnce() async throws {
+        let browser = ScriptedBrowser(addresses: addresses)
+        browser.answer("Desk Mac", with: BonjourAddress(host: "Studio-Mac.local", port: 5900))
+        let library = try quickLibrary(browser)
+        library.startDiscovery()
+        try await waitUntil { browser.browsedTypes.count == 1 }
+        browser.advertise("Studio Mac")
+        try await waitUntil { library.discoveryState == .searched && library.discovered.count == 1 }
+        library.startDiscovery()
+        try await waitUntil { browser.browsedTypes.count == 2 }
+        browser.advertise("Desk Mac")
+        var names: [String] = []
+        try await waitUntil {
+            names = library.discovered.map(\.name)
+            return names.contains("Desk Mac")
+        }
+        #expect(names == ["Desk Mac"])
+        library.stopDiscovery()
+    }
+
+    @Test func lookingAgainKeepsWhatWasFoundUntilTheFirstAnswersAreIn() async throws {
+        let browser = ScriptedBrowser(addresses: addresses)
+        let library = try await quickLibrary(browser)
+        await library.startDiscovery()
+        await eventually { browser.browsedTypes.count == 1 }
+        browser.advertise("Studio Mac")
+        try await waitUntil { library.discoveryState == .searched && library.discovered.count == 1 }
+        let shown = await MainActor.run {
+            library.startDiscovery()
+            return library.discovered.map(\.host)
+        }
+        #expect(shown == ["Studio-Mac.local"])
+        // Nothing answers this time.
+        try await waitUntil { library.discoveryState == .searched }
+        #expect(await library.discovered.isEmpty)
         await library.stopDiscovery()
     }
 

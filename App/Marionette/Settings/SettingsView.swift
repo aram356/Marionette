@@ -21,6 +21,7 @@ struct SettingsView: View {
     }
 
     var body: some View {
+        @Bindable var library = environment.library
         NavigationStack {
             List {
                 Section {
@@ -88,6 +89,14 @@ struct SettingsView: View {
                     .accessibilityIdentifier("clipboard-mode")
                 } header: {
                     Text("Clipboard Sharing")
+                }
+                Section("Local Network") {
+                    Toggle("Search Continuously", isOn: $library.searchesContinuously)
+                        .accessibilityIdentifier("search-continuously")
+                    // A continuous search starts with the app.
+                    Toggle("Search at Startup", isOn: library.searchesContinuously ? .constant(true) : $library.searchesAtLaunch)
+                        .disabled(library.searchesContinuously)
+                        .accessibilityIdentifier("search-at-startup")
                 }
                 Section {
                     NavigationLink {
