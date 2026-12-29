@@ -1,0 +1,150 @@
+# Low Data quality in Standard mode: design
+
+Issue: [aram356/Marionette#3](https://github.com/aram356/Marionette/issues/3)
+
+Status: proposed. The choices under [To confirm](#to-confirm) are the author's and await approval.
+
+## What and why
+
+Standard mode gets a third quality, **Low Data**, beside Adaptive and Full. It is for a connection that is
+slow or metered, with a Mac that has no High Performance mode (an Intel Mac) or is reached through an SSH
+tunnel. Adaptive, the lighter of today's two, takes 16–18 Mbit/s while a 4K screen scrolls.
+
+Low Data gives up smooth motion. It keeps the picture's full size, so text stays sharp, and it must still
+feel connected: a change shows as soon as it does in Adaptive, and the pointer has the right shape.
+
+## What was measured
+
+An Intel Mac Pro on macOS 26.7.5 with a 3840 × 2160 Retina screen, over a local network. A test app on the
+Mac played the same steps each time, and a trial version of Low Data in `marionettectl` received them.
+Mbit/s received, averaged over each step of 6 s:
+
+| Picture | Least time between requests | One pixel armed | Runs | Scrolling | Animation | Pointer shapes that arrived |
+|---|---|---|---|---|---|---|
+| Adaptive, as today | the Mac sends by itself | – | 2 | 16.0–17.7 | 6.7–16.7 | 10 of 11 |
+| **Full size** | **125 ms** | **yes** | **2** | **6.0–7.0** | **9.6–9.7** | **10 of 11** |
+| Full size | 250 ms | yes | 2 | 4.4–4.6 | 6.9–7.2 | 10 of 11 |
+| Full size | 125 ms | no | 1 | 18.0 | 8.6 | 2 of 11 |
+| Half size | 125 ms | yes | 1 | 5.7 | 3.9 | 9 of 11 |
+| Half size | 125 ms | no | 1 | 5.6 | 2.8 | 2 of 11 |
+
+The bold row is this design. "One pixel armed" is explained under [Design](#design).
+
+- **Scrolling takes about 60 % less** than Adaptive.
+- **Animation shows no clear saving**: Low Data lies within what Adaptive took.
+- **A still screen and typing** take under 1 Mbit/s in every row, Adaptive included, so there is little to
+  save.
+- **The first change after a pause comes about as soon as in Adaptive**: 45 and 95 ms after a pointer move
+  (the medians of two runs), against 90 and 100 ms.
+- **The Mac sends one complete picture for each request**, about 6 a second here, where Adaptive sends
+  about 20. It also sends its refinement strips, which sharpen the picture, without being asked. The figures
+  include them.
+- **A still picture is as sharp as in Adaptive**: 42.4 dB against the exact picture for both, on a screen of
+  text.
+- **Switching in a session saves as much.** A session that began in Adaptive and changed to Low Data took
+  6.9 Mbit/s for scrolling: arming one pixel replaces the arming of the whole picture.
+- **Asking again does no harm.** With a request repeated after 200 ms without an answer, 42 times in one
+  run, the Mac sent no more pictures than otherwise.
+
+## Goals
+
+1. Low Data can be chosen in a computer's settings, which keep it, and in a session's Quality menu, where the
+   choice lasts for that session. The other two work the same way today.
+2. On the steps above, scrolling takes at most half of what Adaptive takes on the same Mac.
+3. A still picture becomes as sharp as in Adaptive: within 1 dB of it, both against the exact picture.
+4. Pointer shapes arrive about as often as in Adaptive.
+5. Changing between the three qualities needs no new connection.
+6. The picture never stops because a request went unanswered.
+
+## Not goals
+
+- **High Performance.** It has no quality choice and gets none. The app already uses the Mac's lighter video
+  profile on cellular and metered networks.
+- **Plain VNC.** It keeps its two qualities.
+- **Turning Low Data on by itself**, from the connection's speed or iOS's Low Data Mode.
+- **A setting for the rate.**
+
+## Approaches
+
+| Approach | For | Against |
+|---|---|---|
+| **Full size, the app asks for each update** (proposed) | Sharp text. A small change: no message or size the app does not use today | Choppy motion, and no clear saving on animation |
+| The same at half size | Took less for animation too: 3.9 Mbit/s in one run | Soft text, and unreadable on a screen that is not Retina. Needs `SetServerScaling`, a rule for each kind of screen, and an answer for a Mac that does not scale |
+| Have the Mac space its updates out | The least code | The Mac ignores the interval for Adaptive pictures |
+
+Half size can be added later without undoing anything here.
+
+## Design
+
+Low Data uses Adaptive's encodings and differs only in who decides when an update goes.
+
+**The app asks.** It sends an incremental `FramebufferUpdateRequest`, and the Mac answers when something
+changes. After any update has ended, the next request goes as soon as 125 ms have passed since the last one.
+After a pause a request is therefore already waiting at the Mac, and the first change comes without delay.
+
+**Any update counts.** An update the Mac sends unasked is treated like an answer. There is then always a
+next request, and still never more than one in 125 ms.
+
+**One pixel stays armed.** `AutoFrameBufferUpdate` is sent at interval 0 for the pixel at 0, 0 instead of the
+whole picture, just before the first request, which is the order that was measured. With automatic updates
+off altogether, most pointer shapes never came.
+
+**Changing quality** in a session sends the encodings of the new one, asks for the whole picture, and arms
+one pixel or the whole picture. The new arming replaces the old, which need not be turned off first. Adaptive
+and Full are otherwise untouched.
+
+### When something goes differently
+
+| Case | What the app does |
+|---|---|
+| No update within 2 s of a request | Sends the request again. On a still screen this repeats every 2 s and costs next to nothing |
+| A new layout (another display, another resolution) | Asks for the whole new picture and arms the pixel again, since a layout ends the Mac's arming |
+| An Adaptive picture cannot be decoded | Goes on with exact pictures, as today, at Low Data's pace |
+| The app goes to the background | Turns automatic updates off and sends no requests. On return it asks for the whole picture and arms the pixel |
+| The computer turns out to speak plain VNC | Uses Adaptive, and the Quality menu marks Adaptive. The computer's setting is kept |
+
+### What people see
+
+- **In a computer's settings**, the Quality picker gets **Low Data** after Full.
+- **In a session**, the Quality menu gets **Low Data** after Full Quality, in the toolbar and in the iPad's
+  menu bar. High Performance sessions still have no Quality menu.
+- **One line of text**, under the picker while Low Data is chosen and the computer's mode is not Standard:
+  "Low Data applies in Standard mode." With a Mac that has it, Automatic uses High Performance, which can
+  take 20–60 Mbit/s, and nothing else on the screen says that the choice has no effect there.
+
+### Where it lives
+
+- `RemoteDesktopCore`: the new case of `QualityPreset`.
+- `AppleScreenSharing`: when the next request may go, as a value type without I/O, and `ARDEngine`, which
+  sends it.
+- `MarionetteKit`: the stored choice, and the names of the qualities.
+- The app: the picker and the two menus.
+
+## How it is accepted
+
+- Unit tests against the scripted Mac cover the messages, their order and every row of "When something goes
+  differently".
+- A live test in Standard mode compares a settled picture in Low Data with the exact one, and changes to
+  Adaptive and back.
+- The measurement is repeated with the finished code, twice for Adaptive and twice for Low Data, and
+  checked against goals 2, 3 and 4. Its test app is a throwaway that the plan describes. Both qualities are
+  measured with the same app on the same Mac, so it need not be the one used here.
+- That Mac shows a 4K or larger Retina screen in Standard mode. If one other than the Mac measured here misses
+  goal 2, the figures go to whoever approved this design before anything is changed.
+- `Scripts/test.sh` and the UI tests pass.
+
+## Risks
+
+- **One Mac was measured.** Another macOS version, or a Mac with Apple silicon in Standard mode, may save
+  less.
+- **Nobody has used it yet.** The motion may prove too choppy. The time is one constant, so changing it is
+  cheap: 250 ms took about 30 % less for scrolling than 125 ms.
+- **A computer saved with Low Data cannot be read by an older version of the app**, which matters only to
+  someone who goes back to one.
+
+## To confirm
+
+1. Full size, rather than half size as the issue first proposed.
+2. 125 ms between requests, rather than 250 ms.
+3. High Performance ignores the choice, and the settings say so in one line.
+4. Plain VNC treats Low Data as Adaptive.
