@@ -43,7 +43,7 @@
 | `Packages/AppleScreenSharing/Sources/AppleScreenSharing/ARDSessionCore.swift` | two times in `SessionTiming` |
 | `Packages/AppleScreenSharing/Sources/AppleScreenSharing/AppleScreenSharingBackend.swift` | `ARDQuality` offers the preset |
 | `App/Marionette/Editor/ComputerEditorView.swift`, `Session/SessionTools.swift`, `MarionetteCommands.swift` | the picker and the two menus |
-| `Tools/marionettectl/Sources/marionettectl/Session.swift`, `main.swift` | `--quality low`, and changing the quality from a script |
+| `Tools/marionettectl/Sources/marionettectl/Session.swift`, `main.swift` | `--quality low`, changing the quality from a script, and how much of the display each frame changes |
 | `Docs/protocol/apple-screen-sharing.md` | what the measurements showed |
 
 ---
@@ -110,7 +110,7 @@ Expected: the build fails with "type 'QualityPreset' has no member 'lowData'".
 - The simulated back end offers `[.adaptive, .full]` in the `vnc` scenario and all presets in the other Standard ones.
 - `VNCQualityControl.quality(for: .lowData)` is `.automatic`.
 - `ARDEngine` treats `.lowData` as `.adaptive` in this task: `start()` and `setQuality(_:)` send `Encoding.standardAdaptive` for it. `ARDQuality.supportedPresets` stays as it is until Task 3.
-- `marionettectl`: `--quality low` and its line in `usage`, and a `--script` step `quality:adaptive`, `quality:full` or `quality:low`, which calls `setPreset` in the running session.
+- `marionettectl`: `--quality low` and its line in `usage`, and a `--script` step `quality:adaptive`, `quality:full` or `quality:low`, which calls `setPreset` in the running session. In Standard mode, `--trace` prints a line for each frame with the share of the display its damage covers.
 
 - [ ] **Step 4: Run the packages' tests, and build the tool**
 
@@ -346,18 +346,18 @@ Expected: the live tests pass, the extended one among them.
 
 - [ ] **Step 3: Repeat the measurement**
 
-On a Mac with a 4K or larger Retina screen. Write a small AppKit app for it, kept outside the repository, whose window fills the screen and which quits by itself after these steps:
+On a Mac with a 4K or larger Retina screen. Write a small AppKit app for it, kept outside the repository, whose window fills the screen and which quits by itself after these steps. It writes down when each step begins, when its window is covered (`occlusionState`), and when its 60 Hz timer is more than 100 ms late:
 
 | Step | What the window shows |
 |---|---|
 | Pointer | the arrow over its left half and the crosshair over its right; the script moves between them ten times, 450 ms apart |
-| Scrolling, 6 s | 1500 lines of 14 pt text, moving 900 points a second |
+| Scrolling, 36 s | 2600 lines of 14 pt text, moving 900 points a second |
 | Animation, 6 s | 160 coloured circles drifting over a gradient that changes, at 60 pictures a second |
 | Still, in a run of its own | 40 lines of the same text |
 
-Count the bytes `marionettectl` receives with `nettop -P -x -L 43 -s 1 -J time,bytes_in -p <pid>`, and the shapes in what `--trace` prints.
+Keep both computers awake for each run with `caffeinate -d -u -t <seconds>`, and leave out a run in which the session reports `remoteScreenLocked` or the window was covered. Count the bytes `marionettectl` receives with `nettop -P -x -L <samples> -s 1 -J time,bytes_in -p <pid>`. Take the shapes and the complete pictures from what `--trace` prints; a complete picture is a frame whose damage covers at least three quarters of the display. Ping the router ten times a second meanwhile, to tell a pause of the network from one of the Mac.
 
-- Two runs each of Adaptive and Low Data. Expected: scrolling in Low Data takes at most half of Adaptive's mean, and at least 8 of the 10 shapes arrive.
+- Three runs each of Adaptive and Low Data, in turn. Expected: scrolling in Low Data takes at most half of Adaptive's mean, no wait for a complete picture is longer than 1 s unless Adaptive has one as long in the run beside it, and at least 8 of the 10 shapes arrive.
 - One run that starts in Adaptive and changes with `quality:low` before the first step. Expected: scrolling takes as little as in the Low Data runs.
 - One still run: a `snap:` in Low Data, one in Adaptive and one in Full, each 4 s after the change. Expected: inside the window, Low Data is within 1 dB of Adaptive, both against Full.
 

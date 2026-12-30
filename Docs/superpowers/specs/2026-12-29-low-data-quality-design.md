@@ -15,7 +15,7 @@ feel connected: a change shows as soon as it does in Adaptive, and the pointer h
 
 ## What was measured
 
-An Intel Mac Pro on macOS 26.7.5 with a 3840 × 2160 Retina screen, over a local network. A test app on the
+An Intel Mac Pro on macOS 26.7.5 with a 3840 × 2160 Retina screen, over a local network with the viewer on Wi-Fi. A test app on the
 Mac played the same steps each time, and a trial version of Low Data in `marionettectl` received them.
 Mbit/s received, averaged over each step of 6 s:
 
@@ -39,6 +39,9 @@ The bold row is this design. "One pixel armed" is explained under [Design](#desi
 - **The Mac sends one complete picture for each request**, about 6 a second here, where Adaptive sends
   about 20. It also sends its refinement strips, which sharpen the picture, without being asked. The figures
   include them.
+- **Updates do not say how smooth the motion is**, because each strip is one. While scrolling, Low Data had
+  39–47 updates a second for its 5–7 complete pictures. This document counts complete pictures: updates that
+  change at least three quarters of the screen.
 - **A still picture is as sharp as in Adaptive**: 42.4 dB against the exact picture for both, on a screen of
   text.
 - **Switching in a session saves as much.** A session that began in Adaptive and changed to Low Data took
@@ -50,6 +53,18 @@ The bold row is this design. "One pixel armed" is explained under [Design](#desi
 - **Asking again does no harm.** With a request repeated after 200 ms without an answer, 42 times in one
   run, the Mac sent no more pictures than otherwise.
 
+### Pauses
+
+An average hides a pause, so a longer scroll of 36 s was measured too, once for each quality:
+
+| Picture | Mbit/s | Complete pictures a second | Longest wait for one | Waits over 0.5 s |
+|---|---|---|---|---|
+| Adaptive, as today | 16.1 | 16.5 | 0.46 s | 0 |
+| Low Data | 6.5 | 6.5 | 0.81 s | 2 |
+
+One of the 6 s scrolls in Low Data had a wait of 1.23 s. The app's request had gone out, and for 1.1 s
+nothing at all arrived. The cause is not known: the network was not watched, and a wait that long came once.
+
 ## Goals
 
 1. Low Data can be chosen in a computer's settings, which keep it, and in a session's Quality menu, where the
@@ -59,6 +74,8 @@ The bold row is this design. "One pixel armed" is explained under [Design](#desi
 4. Pointer shapes arrive about as often as in Adaptive.
 5. Changing between the three qualities needs no new connection.
 6. The picture never stops because a request went unanswered.
+7. In 36 s of scrolling, no wait for a complete picture is longer than 1 s, unless Adaptive has one as long in
+   the run beside it.
 
 ## Not goals
 
@@ -130,9 +147,11 @@ and Full are otherwise untouched.
   differently".
 - A live test in Standard mode compares a settled picture in Low Data with the exact one, and changes to
   Adaptive and back.
-- The measurement is repeated with the finished code, twice for Adaptive and twice for Low Data, and
-  checked against goals 2, 3 and 4. Its test app is a throwaway that the plan describes. Both qualities are
-  measured with the same app on the same Mac, so it need not be the one used here.
+- The measurement is repeated with the finished code, three times for Adaptive and three times for Low Data in
+  turn, and checked against goals 2, 3, 4 and 7. Its test app is a throwaway that the plan describes. Both
+  qualities are measured with the same app on the same Mac, so it need not be the one used here.
+- A run counts only if the Mac was unlocked and the test app's window uncovered from start to end. Runs against
+  a locked screen gave figures that looked plausible.
 - That Mac shows a 4K or larger Retina screen in Standard mode. If one other than the Mac measured here misses
   goal 2, the figures go to whoever approved this design before anything is changed.
 - `Scripts/test.sh` and the UI tests pass.
@@ -141,6 +160,10 @@ and Full are otherwise untouched.
 
 - **One Mac was measured.** Another macOS version, or a Mac with Apple silicon in Standard mode, may save
   less.
+- **Pauses may be more frequent than in Adaptive.** Two waits over 0.5 s in 36 s, against none, are too few to
+  tell. Sending a request again after 2 s would not have shortened any of them.
+- **Motion over the whole screen may save nothing.** On a locked Mac whose screen kept changing, two runs of Low
+  Data took 8.5 and 20.6 Mbit/s and one of Adaptive 18.6. What the screen showed is not known.
 - **Slow connections were barely tried.** The 4 Mbit/s runs are one for each quality, without the longer round
   trip of a cellular network. A connection that is always full carries no less data with Low Data.
 - **Nobody has used it yet.** The motion may prove too choppy. The time is one constant, so changing it is
