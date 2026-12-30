@@ -12,15 +12,17 @@ and the two settings. `LibraryView` and `SettingsView` call it and hold no searc
 
 **Spec:** [2026-12-29-search-when-asked-design.md](../specs/2026-12-29-search-when-asked-design.md)
 
-**Status:** written after the code. Tasks 1 to 3 describe what commit `1b25740` contains, and a ticked
-step was done there. Tasks 4 and 5 are what is left. Not every test was watched failing before the code
-existed; that is known only for the three that guard the review's findings, named in Task 1.
+**Status:** Tasks 1 to 3 were written after the code: they describe what commit `1b25740` contains. Not
+every test was watched failing before that code existed; that is known only for the three named in
+Task 1, Step 4. Task 4 was done after the pull request's first review. A ticked step is done; what is
+left is in Task 5.
 
 ## Global Constraints
 
 - A search lasts 10 s; its first answers get 1.5 s; browsing that failed is tried again after 2 s.
 - Both settings are off by default. Keys: `library.searchesAtLaunch`, `library.searchesContinuously`.
 - `RemoteDesktopCore` and `BonjourDiscoveryProvider` do not change.
+- Found computers are listed by name, in the order `BonjourMapping` puts them.
 - Tests poll for a condition with a time-out and never sleep for a fixed time.
 - Every new string has a zh-Hans value in `Localizable.xcstrings`.
 
@@ -101,89 +103,35 @@ What the spec implies and no test in `1b25740` exercises, most likely first. Tas
   on and disabled while the first is on. Test: `testSearchingUnaskedIsOffUntilTurnedOn`.
 - [x] **Step 2: A launch with Search at Startup on.** Test: `testSearchingAtStartupFindsComputersUnasked`.
 
-### Task 4: Tests for the Review Focus
+### Task 4: The Review Focus, and what the pull request's review found
 
 **Files:**
+- Modify: `Packages/MarionetteKit/Sources/MarionetteKit/LibraryModel.swift`
+- Modify: `Packages/MarionetteKit/Sources/MarionetteKit/Platform.swift` and `BonjourDiscovery.swift` (one
+  ordering for both)
 - Test: `Packages/MarionetteKit/Tests/MarionetteKitTests/BonjourTests.swift`, in
-  `BonjourDiscoveryProviderTests`, with its `ScriptedBrowser` and `quickLibrary(_:defaults:)`
+  `BonjourDiscoveryProviderTests`
 
 **Interfaces:**
-- Consumes: Task 1's `LibraryModel`. No product code is expected to change.
+- Consumes: Task 1's `LibraryModel`
+- Produces: `DiscoveredComputer.isListed(_:before:)`, internal; in the tests, `SteppedClock`, whose waits
+  end only when a test calls `pass(_:)`
 
-- [ ] **Step 1: Add the five tests**
-
-```swift
-@Test func aSearchAfterAccessWasAllowedFindsComputers() async throws {
-    let browser = ScriptedBrowser(addresses: addresses)
-    let library = try await quickLibrary(browser)
-    await library.startDiscovery()
-    await eventually { browser.browsedTypes.count == 1 }
-    browser.send(.permissionDenied)
-    try await waitUntil { library.discoveryState == .denied }
-    await library.startDiscovery()
-    await eventually { browser.browsedTypes.count == 2 }
-    browser.advertise("Studio Mac")
-    try await waitUntil { library.discoveryState == .searched && library.discovered.map(\.host) == ["Studio-Mac.local"] }
-}
-
-@Test func aSearchWithoutANetworkSaysThatNothingWasFound() async throws {
-    let browser = ScriptedBrowser(addresses: addresses)
-    let library = try await quickLibrary(browser)
-    await library.startDiscovery()
-    await eventually { browser.browsedTypes.count == 1 }
-    browser.send(.failed("there is no network"))
-    try await waitUntil { library.discoveryState == .searched }
-    #expect(await library.discovered.isEmpty)
-}
-
-@Test func turningContinuousSearchOnDuringASearchKeepsItGoing() async throws {
-    let browser = ScriptedBrowser(addresses: addresses)
-    let library = try await quickLibrary(browser)
-    await library.startDiscovery()
-    try await waitUntil { browser.browsedTypes.count == 1 && library.discoveryState == .searched }
-    await MainActor.run { library.searchesContinuously = true }
-    // Six waits of 2 s outlast the 10 s that any other search gets.
-    for count in 2...7 {
-        browser.send(.failed("the network went away"))
-        await eventually { browser.browsedTypes.count == count }
-    }
-    browser.advertise("Studio Mac")
-    try await waitUntil { library.discovered.map(\.host) == ["Studio-Mac.local"] }
-    await library.stopDiscovery()
-}
-
-@Test func turningContinuousSearchOffBeforeTheFirstAnswersLetsTheSearchFinish() async throws {
-    let browser = ScriptedBrowser(addresses: addresses)
-    let library = try await quickLibrary(browser)
-    await MainActor.run {
-        library.searchesContinuously = true
-        library.searchesContinuously = false
-    }
-    #expect(await library.discoveryState == .searching)
-    await eventually { browser.browsedTypes.count == 1 }
-    browser.advertise("Studio Mac")
-    await eventually { browser.isStopped }
-    #expect(await library.discoveryState == .searched)
-    #expect(await library.discovered.map(\.host) == ["Studio-Mac.local"])
-}
-
-@Test func twoRefreshesAtOnceBothEnd() async throws {
-    let browser = ScriptedBrowser(addresses: addresses)
-    let library = try await quickLibrary(browser)
-    async let first: Void = library.refreshDiscovery()
-    async let second: Void = library.refreshDiscovery()
-    _ = await (first, second)
-    #expect(await library.discoveryState == .searched)
-    await library.stopDiscovery()
-}
-```
-
-- [ ] **Step 2: Run them**
-
-Run: `swift test --package-path Packages/MarionetteKit --filter BonjourDiscoveryProviderTests`
-Expected: PASS. They passed 6 times out of 6 in a scratch copy of `1b25740`.
-
-- [ ] **Step 3: Commit**, with the message "Test searches that meet a missing network or a changed setting"
+- [x] **Step 1: The five tests of the Review Focus**, on `SteppedClock`. They pass on `1b25740` too:
+  `aSearchAfterAccessWasAllowedFindsComputers`, `aSearchWithoutANetworkSaysThatNothingWasFound`,
+  `turningContinuousSearchOnDuringASearchKeepsItGoing`,
+  `turningContinuousSearchOffBeforeTheFirstAnswersLetsTheSearchFinish`, `twoRefreshesAtOnceBothEnd`.
+- [x] **Step 2: Browsing that fails before the first answers are in loses nothing.** What the running
+  search has found is gathered apart from what is on screen, and replaces it after 1.5 s. The test
+  failed before the fix: `aSearchKeepsWhatItFoundWhenBrowsingFailsBeforeTheFirstAnswersAreIn`.
+- [x] **Step 3: Search Continuously, turned on during a search, shows who is there now.** The test failed
+  before the fix: `turningContinuousSearchOnShowsWhoIsThereNow`. Before the first answers the list
+  stays as it is: `turningContinuousSearchOnBeforeTheFirstAnswersKeepsWhatIsShown`.
+- [x] **Step 4: A computer that answers late is listed by name.** The test failed before the fix:
+  `aComputerThatAnswersLateIsListedByName`.
+- [x] **Step 5: Run them.** Run:
+  `swift test --package-path Packages/MarionetteKit --filter BonjourDiscoveryProviderTests`.
+  Expected: PASS.
 
 ### Task 5: Verification
 

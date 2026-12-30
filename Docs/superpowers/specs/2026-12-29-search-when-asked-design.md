@@ -52,7 +52,9 @@ search kept running after its time without the person having chosen that.
   computers and the cards under On This Network therefore show what the last search found, not what is
   there now.
 - Starting a search while one runs replaces it: there is never more than one.
-- If browsing fails during a search, it is tried again 2 s later, and what was already found stays.
+- If browsing fails during a search, it is tried again 2 s later, and what was already found stays, also
+  when that happens before the first answers are in.
+- Computers are listed by name, however late they answer.
 - A machine that has been renamed since the last search is listed once, under its new name.
 
 ### Leaving the app
@@ -74,6 +76,10 @@ Settings has a **Local Network** section. Both switches are off by default and a
 
 Search Continuously includes searching at startup. While it is on, Search at Startup is shown **on and
 dimmed**, and returns to the person's own choice when Search Continuously is turned off.
+
+Turned on during a search, Search Continuously takes that search over, and computers that have left
+since it began go from the list. The list of a continuous search is also empty while browsing has
+failed, until the next try is answered.
 
 Turning Search Continuously off ends its search. If the first answers are still on their way, the
 search gets the 10 s of any other.
