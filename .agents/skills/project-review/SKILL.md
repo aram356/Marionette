@@ -41,7 +41,8 @@ remember writing.
 ## 5. Test again
 
 Steps 2 to 4 changed code. Run what CONTRIBUTING.md requires again, as
-[Docs/testing.md](../../../Docs/testing.md) describes, and fix what fails. Run the UI tests only when
+[Docs/testing.md](../../../Docs/testing.md) describes, and fix what fails; that page says when a UI
+test that fails only in the full run may be reported instead. Run the UI tests only when
 the change touches the UI: a screen, control, gesture or user-visible text, or code under `App/`.
 A change to scripts, documentation, skills or CI skips them; say so in the report. Report a test
 you could not run; never report it as passed.

@@ -58,7 +58,9 @@ exactly which screens and poses to check and what they should see.
 
 - Run the UI tests that cover the screens you touched, and the full suite before a pull request,
   with `Scripts/ui-test.sh`. Its simulators start clean, so a failure there is not left-over state:
-  look at the failure's screenshot in the result bundle and fix the cause rather than rerun it.
+  look at the failure's screenshot in the result bundle and fix the cause rather than rerun it. For a
+  test that fails only in the full run, follow "UI tests and screenshots" in
+  [Docs/testing.md](../../../Docs/testing.md).
 - If any text changed, run `Scripts/sync-string-catalogs.py` after a build.
 - Check VoiceOver labels, Dynamic Type and contrast on the changed screens. Xcode installs agent
   skills for these under `~/Library/Developer/Xcode/CodingAssistant/ExportedPlugins`; use them when
