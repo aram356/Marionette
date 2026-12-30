@@ -12,9 +12,10 @@
 
 ## Global Constraints
 
-- Low Data uses `Encoding.standardAdaptive` at the picture's full size, with at least 125 ms between requests.
+- Low Data uses `Encoding.standardAdaptive` at the picture's full size. An incremental request goes no sooner than 125 ms after the request before it. The request for the whole picture that goes with an arming is sent at once.
 - Automatic updates in Low Data: interval 0 over the pixel at 0, 0 (width 1, height 1), sent before the request for the whole picture.
-- 2 s without an update after a request: send it again.
+- No update begins within 2 s of a request: send it again. While an update is arriving, nothing is repeated.
+- At most one request waits to be sent. Every arming, the background, leaving Low Data and the end of the session cancel it.
 - Texts, exactly: "Low Data" and "Low Data applies in Standard mode." Each new string has a zh-Hans value, which a native speaker should check.
 - High Performance and plain VNC keep the qualities they offer today.
 - Adaptive and Full send the same messages as before this change.
@@ -23,11 +24,11 @@
 
 ## Review Focus
 
-1. The app goes to the background in Low Data and comes back: nothing is requested meanwhile, and the picture resumes. (Task 3)
+1. The app goes to the background in Low Data and comes back, even within 125 ms or with a broken picture arriving meanwhile: nothing is requested until the return, and the pace starts afresh then. (Task 3)
 2. The Mac's resolution changes, or the person picks another display: the new picture appears, still at Low Data's pace. (Task 3)
-3. A request is never answered: the picture goes on instead of freezing. (Task 3)
+3. A request is never answered, or its answer takes longer than 2 s on a slow connection: the picture goes on, and requests do not pile up. (Tasks 2 and 3)
 4. The Mac sends updates nobody asked for, as it does to sharpen the picture: requests stay 125 ms apart. (Task 2)
-5. A computer saved with Low Data turns out to speak plain VNC: it connects at Adaptive, and the menu marks Adaptive. (Task 1)
+5. A computer saved with Low Data connects in High Performance, where nothing changes, or turns out to speak plain VNC, where it connects at Adaptive and the menu marks Adaptive. (Tasks 3 and 1)
 
 ## Files
 
@@ -40,7 +41,7 @@
 | `Packages/SwiftVNCClient/Sources/VNCBackend/VNCBackend.swift` | Low Data means Adaptive |
 | `Packages/AppleScreenSharing/Sources/AppleScreenSharing/UpdatePacer.swift` | new: when the next request may go |
 | `Packages/AppleScreenSharing/Sources/AppleScreenSharing/ARDEngine.swift` | sends the requests |
-| `Packages/AppleScreenSharing/Sources/AppleScreenSharing/ARDSessionCore.swift` | two times in `SessionTiming` |
+| `Packages/AppleScreenSharing/Sources/AppleScreenSharing/ARDSessionCore.swift` | two times and a clock in `SessionTiming`; the request that waits, cancelled when the session ends |
 | `Packages/AppleScreenSharing/Sources/AppleScreenSharing/AppleScreenSharingBackend.swift` | `ARDQuality` offers the preset |
 | `App/Marionette/Editor/ComputerEditorView.swift`, `Session/SessionTools.swift`, `MarionetteCommands.swift` | the picker and the two menus |
 | `Tools/marionettectl/Sources/marionettectl/Session.swift`, `main.swift` | `--quality low`, changing the quality from a script, and how much of the display each frame changes |
@@ -130,62 +131,87 @@ git commit -m "Add Low Data to the qualities a computer can have"
 
 **Files:**
 - Create: `Packages/AppleScreenSharing/Sources/AppleScreenSharing/UpdatePacer.swift`
-- Modify: `ARDSessionCore.swift` (`SessionTiming`)
-- Test: `Packages/AppleScreenSharing/Tests/AppleScreenSharingTests/UpdatePacerTests.swift` (new)
+- Modify: `ARDSessionCore.swift` (`SessionTiming`, `PointerNudgeClock`)
+- Test: `Packages/AppleScreenSharing/Tests/AppleScreenSharingTests/UpdatePacerTests.swift` (new); `TestSupport.swift` and `InputAndDragTests.swift` for the clock's new name
 
 **Interfaces:**
 - Produces:
 
 ```swift
-/// When the next update request may go, while the viewer asks for each one itself.
+/// When the next update request goes, while the viewer asks for each one itself. Every arming starts a new one.
 struct UpdatePacer: Sendable {
     init(interval: Duration, answerLimit: Duration)
+    /// When the next request goes: once one is due after an update, or to repeat one that nothing
+    /// answers. `nil` while an update is arriving and none is due.
+    private(set) var next: ContinuousClock.Instant?
+    /// Whether `next` repeats a request that nothing has answered.
+    private(set) var isRepeat: Bool
     mutating func requestSent(at now: ContinuousClock.Instant)
-    /// An update ended, asked for or not: when the next request is due, or `nil` if one is waiting to go already.
-    mutating func updateEnded(at now: ContinuousClock.Instant) -> ContinuousClock.Instant?
-    /// Whether nothing has come for the limit since the last request.
-    func isOverdue(at now: ContinuousClock.Instant) -> Bool
+    mutating func updateBegan()
+    /// An update ended, asked for or not.
+    mutating func updateEnded(at now: ContinuousClock.Instant)
 }
 ```
 
-  and in `SessionTiming`: `lowDataRequestInterval = .milliseconds(125)` and `updateAnswerLimit = .seconds(2)`, the first with the measurement behind it.
+  and in `SessionTiming`: `lowDataRequestInterval = .milliseconds(125)`, with the measurement behind it; `updateAnswerLimit = .seconds(2)`; and `updateClock = SessionClock()`. `SessionClock` is `PointerNudgeClock` renamed, since it now times two things; `SteppedTime.nudgeClock` in the tests becomes `clock`.
 
 - [ ] **Step 1: Write the failing tests**
 
 ```swift
 @Suite struct UpdatePacerTests {
     private let start = ContinuousClock.now
+    private func at(_ milliseconds: Int) -> ContinuousClock.Instant { start + .milliseconds(milliseconds) }
     private func pacer() -> UpdatePacer {
         var pacer = UpdatePacer(interval: .milliseconds(125), answerLimit: .seconds(2))
-        pacer.requestSent(at: start)
+        pacer.requestSent(at: at(0))
         return pacer
     }
 
     @Test func aRequestWaitsForTheIntervalSinceTheLast() {
         var pacer = pacer()
-        #expect(pacer.updateEnded(at: start + .milliseconds(20)) == start + .milliseconds(125))
+        pacer.updateEnded(at: at(20))
+        #expect(pacer.next == at(125))
+        #expect(!pacer.isRepeat)
     }
 
     @Test func aRequestGoesAtOnceAfterAPause() {
         var pacer = pacer()
-        #expect(pacer.updateEnded(at: start + .seconds(1)) == start + .seconds(1))
+        pacer.updateEnded(at: at(1000))
+        #expect(pacer.next == at(1000))
     }
 
     /// A Mac sends the strips that sharpen a picture without being asked.
     @Test func updatesNobodyAskedForBringNoExtraRequests() {
         var pacer = pacer()
-        _ = pacer.updateEnded(at: start + .milliseconds(20))
-        for strip in 1...14 { #expect(pacer.updateEnded(at: start + .milliseconds(20 + strip)) == nil) }
-        pacer.requestSent(at: start + .milliseconds(125))
-        #expect(pacer.updateEnded(at: start + .milliseconds(126)) == start + .milliseconds(250))
+        for strip in 0...14 {
+            pacer.updateBegan()
+            pacer.updateEnded(at: at(20 + strip))
+            #expect(pacer.next == at(125))
+        }
+        pacer.requestSent(at: at(125))
+        pacer.updateEnded(at: at(126))
+        #expect(pacer.next == at(250))
     }
 
-    @Test func onlyAnUnansweredRequestIsOverdue() {
+    @Test func aRequestNothingAnswersIsRepeated() {
         var pacer = pacer()
-        #expect(!pacer.isOverdue(at: start + .milliseconds(1999)))
-        #expect(pacer.isOverdue(at: start + .seconds(2)))
-        _ = pacer.updateEnded(at: start + .seconds(1))
-        #expect(!pacer.isOverdue(at: start + .seconds(5)))
+        #expect(pacer.next == at(2000))
+        #expect(pacer.isRepeat)
+        pacer.requestSent(at: at(2000))
+        #expect(pacer.next == at(4000))
+    }
+
+    /// On a slow connection the first picture can take longer than the limit.
+    @Test func aRequestIsNotRepeatedWhileAnUpdateArrives() {
+        var pacer = pacer()
+        pacer.updateBegan()
+        #expect(pacer.next == nil)
+        pacer.updateEnded(at: at(9000))
+        #expect(pacer.next == at(9000))
+        pacer.updateBegan()
+        #expect(pacer.next == at(9000), "one that is due does not wait for the end of an update")
+        pacer.requestSent(at: at(9000))
+        #expect(pacer.next == nil)
     }
 }
 ```
@@ -195,12 +221,12 @@ struct UpdatePacer: Sendable {
 Run: `swift test --package-path Packages/AppleScreenSharing --filter UpdatePacerTests`
 Expected: the build fails with "cannot find 'UpdatePacer' in scope".
 
-- [ ] **Step 3: Implement `UpdatePacer` and add the two times**
+- [ ] **Step 3: Implement `UpdatePacer`, add the two times and the clock, and rename `PointerNudgeClock`**
 
 - [ ] **Step 4: Run them again**
 
-Run: `swift test --package-path Packages/AppleScreenSharing --filter UpdatePacerTests`
-Expected: the four tests pass.
+Run: `swift test --package-path Packages/AppleScreenSharing --filter "UpdatePacerTests|InputAndDragTests"`
+Expected: the five new tests pass, and those that step the pointer's clock still do.
 
 - [ ] **Step 5: Commit**
 
@@ -214,39 +240,53 @@ git commit -m "Work out when Low Data's next update request may go"
 ### Task 3: Low Data in a session
 
 **Files:**
-- Modify: `ARDEngine.swift` (`handle(_ event:)`, `writeAdaptive`, `armUpdates`, `setQuality`), `AppleScreenSharingBackend.swift` (`ARDQuality.supportedPresets`)
+- Modify: `ARDEngine.swift` (`handle(_ event:)`, `writeAdaptive`, `armUpdates`, `setQuality`), `ARDSessionCore.swift` (`Shared`, `finish(_:)`), `AppleScreenSharingBackend.swift` (`ARDQuality.supportedPresets`)
 - Test: `Packages/AppleScreenSharing/Tests/AppleScreenSharingTests/ScriptedMac.swift`, `ScriptedMacTests.swift`
 
 **Interfaces:**
-- Consumes: `QualityPreset.lowData` from Task 1; `UpdatePacer` and the two times from Task 2
-- Produces: `ARDQuality.supportedPresets == [.adaptive, .full, .lowData]`; in the scripted Mac, `func sendLayout(width: Int, height: Int)`, after which its screen has that size, and `func sendBrokenAdaptivePicture()`
+- Consumes: `QualityPreset.lowData` from Task 1; `UpdatePacer`, the two times and `updateClock` from Task 2
+- Produces:
+  - `ARDQuality.supportedPresets == [.adaptive, .full, .lowData]`
+  - `ARDSessionCore.Shared.updateRequest: Task<Void, Never>?`, the one request that waits to be sent
+  - a line in `--trace` for each of Low Data's requests, which says whether it repeats one
+  - in the scripted Mac: `func sendLayout(width: Int, height: Int)`, after which its screen has that size; `func sendBrokenAdaptivePicture()`; `func sendHalfAnUpdate(x: Int, y: Int)`, the header of an update of two pointer positions and the first of them, and `func sendTheOtherHalf(x: Int, y: Int)`
 
 - [ ] **Step 1: Write the failing tests**
 
-All in `ScriptedMacTests.swift`, on the scripted Mac's 64 × 48 screen, with `request(transport, quality: .lowData)`. `messages` are the recorded `.updateRequest` and `.autoUpdate`, as in `updatesAreArmedForTheWholeScreenAndOffWhileSuspended`. `whole` is `.updateRequest(incremental: false, x: 0, y: 0, width: 64, height: 48)`, `next` the same with `incremental: true`, and `pixel` is `.autoUpdate(interval: 0, width: 1, height: 1)`. All but `anUnansweredRequestIsSentAgain` set `updateAnswerLimit` to a minute, so that no repeated request comes between.
+All in `ScriptedMacTests.swift`, on the scripted Mac's 64 × 48 screen, with `request(transport, quality: .lowData)`. `messages` are the recorded `.updateRequest` and `.autoUpdate`, as in `updatesAreArmedForTheWholeScreenAndOffWhileSuspended`. `whole` is `.updateRequest(incremental: false, x: 0, y: 0, width: 64, height: 48)`, `next` the same with `incremental: true`, `pixel` is `.autoUpdate(interval: 0, width: 1, height: 1)`, `all` the same over 64 × 48, and `off` is `.autoUpdate(interval: .max, width: 64, height: 48)`.
 
-| Test | Asserts |
-|---|---|
-| `lowDataAsksForThePictureAndArmsOnePixel` | `messages.prefix(2) == [pixel, whole]`; the first encodings are `Encoding.standardAdaptive`; the first frame is 64 × 48 |
-| `lowDataAsksAgainAfterEachUpdate` | after the first picture `messages.last == next`; after a `repaint` there is one `next` more |
-| `anUnansweredRequestIsSentAgain` (`updateAnswerLimit` 50 ms) | with nothing repainted, the number of `next` grows by at least 2 |
-| `lowDataAsksForNothingInTheBackground` | after `suspend()`, the last message is `.autoUpdate(interval: .max, width: 64, height: 48)`, and a `repaint` followed by a bell the test waits for brings no request; the two messages after `resume()` are `[pixel, whole]` |
-| `leavingLowDataHandsThePaceBackToTheMac`, for `.adaptive` and `.full` | after `setPreset`, `messages.suffix(2) == [whole, .autoUpdate(interval: 0, width: 64, height: 48)]`, and a `repaint` brings no request; still one connection |
-| `choosingLowDataInARunningSessionTakesOverThePace` | from Adaptive, `messages` gains `[pixel, whole]`, then `next` after the picture |
-| `aNewLayoutKeepsLowDatasPace` | after `sendLayout(width: 96, height: 64)`, `pixel` and a request for the whole 96 × 64 follow, then an incremental one of that size |
-| `aBrokenAdaptivePictureKeepsLowDatasPace` | after `sendBrokenAdaptivePicture()`, the last encodings are `Encoding.standardFull`, `messages` gains `whole` and then `next`, and no `.autoUpdate` covers the whole screen |
+`updateClock` is a `SteppedTime`, so nothing is sent until the test moves the time. Each test compares the whole list of `messages`. Where nothing should have been sent, the list ends with a later message that must come, and a request that should not have gone shows up before it. Waiting for a bell would not prove that none was sent.
+
+| Test | What happens | `messages` |
+|---|---|---|
+| `lowDataAsksForThePictureAndArmsOnePixel` | the first frame, which is 64 × 48; the first encodings are `Encoding.standardAdaptive` | `[pixel, whole]` |
+| `lowDataAsksAgainAfterEachUpdate` | 125 ms pass; a `repaint`; 125 ms pass | `[pixel, whole, next, next]` |
+| `anUnansweredRequestIsRepeatedAndALateAnswerBringsOneMore` | 125 ms pass; 2 s pass, twice; a `repaint`, which is the late answer; 125 ms pass; 2 s pass | `[pixel, whole]`, then one `next` for each of the five |
+| `anUpdateStillArrivingIsNotAskedForAgain` | 125 ms pass; `sendHalfAnUpdate`, and the pointer is where it says; 10 s pass; the other half; 2 s pass | `[pixel, whole, next, next, next]`: none during the 10 s |
+| `armingAgainEndsTheWaitOfBefore`, for the background and back, for Adaptive and back, and for the same layout sent again | at 40 ms it leaves, at 100 ms Low Data is armed again, and its picture comes; at 125 ms a `repaint` has brought no request; at 225 ms one goes; `suspend()` | `[pixel, whole]`, then `[off]`, `[whole, all]` or nothing, then `[pixel, whole, next, off]` |
+| `lowDataAsksForNothingInTheBackground` | `suspend()`; a `repaint` and a pointer position the test waits for; 10 s pass; `resume()` | `[pixel, whole, off, pixel, whole]` |
+| `aPictureBrokenInTheBackgroundIsAskedForOnReturn` | `suspend()`; `sendBrokenAdaptivePicture()`, and the last encodings are `Encoding.standardFull`; 10 s pass; `resume()`, and its picture comes; 125 ms pass | `[pixel, whole, off, off, pixel, whole, next]` |
+| `aBrokenAdaptivePictureKeepsLowDatasPace` | `sendBrokenAdaptivePicture()`, and the last encodings are `Encoding.standardFull`; the new picture; 125 ms pass | `[pixel, whole, pixel, whole, next]` |
+| `leavingLowDataHandsThePaceBackToTheMac`, for `.adaptive` and `.full` | `setPreset`; a `repaint`; 10 s pass; `suspend()`; still one connection | `[pixel, whole, whole, all, off]` |
+| `choosingLowDataInARunningSessionTakesOverThePace` | from Adaptive, `setPreset(.lowData)`; its picture; 125 ms pass | `[whole, all, pixel, whole, next]` |
+| `aNewLayoutKeepsLowDatasPace` | `sendLayout(width: 96, height: 64)`; its picture; 125 ms pass | `[pixel, whole, pixel]`, then a request for the whole 96 × 64 and an incremental one of that size |
+| `endingTheSessionLeavesNoRequestWaiting` | `updateRequest` is not `nil`; a `repaint`; `disconnect()` | `updateRequest` is `nil` |
+
+`highPerformanceIgnoresLowData`, in `ScriptedHighPerformanceTests`: a session with `quality` `.lowData` arms the whole screen and never `pixel`.
 
 - [ ] **Step 2: Run them to see them fail**
 
-Run: `swift test --package-path Packages/AppleScreenSharing --filter ScriptedMacTests`
-Expected: the new tests fail, `lowDataAsksForThePictureAndArmsOnePixel` because the whole screen is armed. The others pass.
+Run: `swift test --package-path Packages/AppleScreenSharing --filter "ScriptedMacTests|highPerformanceIgnoresLowData"`
+Expected: the build fails because `Shared` has no `updateRequest`. With that property added and never set, the new tests fail, `lowDataAsksForThePictureAndArmsOnePixel` because the whole screen is armed. `highPerformanceIgnoresLowData` and the tests from before pass.
 
 - [ ] **Step 3: Implement it in `ARDEngine`**
 
-- **`armUpdates(requestingWholePicture:)`:** in Low Data and in front, arm interval 0 for 1 × 1, then request as today and tell the pacer. Adaptive and Full keep today's order, the request first. In the background, turn updates off as today.
-- **`.updateEnded`:** after `publishDamage()`, ask the pacer and send the next incremental request when it is due. After each request, a task waits for `updateAnswerLimit` and sends it again if it is overdue. Both check first that the session is still in front, in Low Data and on the same layout.
+- **`armUpdates(requestingWholePicture:)`** begins by cancelling `updateRequest` and dropping the pacer, whatever the quality. In Standard mode, in Low Data and in front, it then arms interval 0 for 1 × 1, requests as today, and starts a new `UpdatePacer` with that request. Adaptive, Full and High Performance keep today's order, the request first. High Performance has to be told apart here because a session keeps the computer's quality in that mode too. In the background, updates are turned off as today, and there is no pacer.
+- **`.updateBegan` and `.updateEnded`** tell the pacer, the latter after `publishDamage()`. Whenever `next` changes, `updateRequest` is cancelled and, unless the session has ended, replaced by a task that sleeps until `next` by `updateClock`. That one task serves both the paced request and the repeat.
+- **When the task wakes**, back on the engine, it sends nothing if it was cancelled, if the session is in the background, or if the pacer's `next` is `nil` or later than now. Otherwise it sends the incremental request for the current layout, notes it for `--trace` with `isRepeat`, and tells the pacer.
+- **`finish(_:)`** cancels `updateRequest` and sets it to `nil` where it does the same for `pointerNudge`; every end of a session passes there.
 - **`setQuality(_:)`:** send the encodings (`standardAdaptive` for Low Data). To or from Low Data, call `armUpdates(requestingWholePicture: true)`; between Adaptive and Full, send what is sent today.
-- **`writeAdaptive(_:to:)`:** on a failure, keep `quality` when it is `.lowData`, send `Encoding.standardFull`, and tell the pacer of the request.
+- **`writeAdaptive(_:to:)`:** on a failure in Low Data, keep `quality`, send `Encoding.standardFull` and call `armUpdates(requestingWholePicture: true)`. In front that asks for the whole picture and starts the pace afresh. In the background it asks for nothing, and `resume()` asks for the whole picture as it always does. Adaptive's own recovery stays as it is: it sends its request in the background too, which this plan leaves alone.
 
 - [ ] **Step 4: Run the package's tests**
 
@@ -276,23 +316,25 @@ Read the `ui-review` skill first.
 - [ ] **Step 1: Write the failing UI tests**
 
 ```swift
+@MainActor
 func testLowDataCanBeChosenInAStandardSession() {
     let app = XCUIApplication.marionette(scenario: "standard", autoConnect: true)
-    app.launch()
     XCTAssertTrue(app.waitForRemoteDisplay(containing: "Standard"))
-    app.buttons["Quality"].waitToExist().tap()
+    app.tool("Quality").tap()
     app.buttons["Low Data"].waitToExist().tap()
-    app.buttons["Quality"].waitToExist().tap()
+    app.tool("Quality").tap()
     XCTAssertTrue(app.buttons["Low Data"].waitToExist().isSelected)
 }
 ```
 
-`testTheEditorSaysWhereLowDataApplies`: in the editor of a computer in Automatic mode, open Display and choose Low Data; "Low Data applies in Standard mode." exists. Change the mode to Standard; it does not.
+`marionette(…)` launches the app. Quality is not among the tools the toolbar starts with, so it is in the More menu, which `tool(_:)` opens.
+
+`testTheEditorSaysWhereLowDataApplies`, also `@MainActor`: in the editor of a computer in Automatic mode, open Display and choose Low Data; "Low Data applies in Standard mode." exists. Change the mode to Standard; it does not.
 
 - [ ] **Step 2: Run them to see them fail**
 
 Run: `Scripts/ui-test.sh ipad -only-testing:MarionetteUITests/SessionFlowTests/testLowDataCanBeChosenInAStandardSession -only-testing:MarionetteUITests/SessionFlowTests/testTheEditorSaysWhereLowDataApplies`
-Expected: both fail because "Low Data" does not exist.
+Expected: both fail because "Low Data" does not exist, the first with the Quality menu open. A failure to find "Quality" is a fault in the test: correct that before going on.
 
 - [ ] **Step 3: Use the names, and add the footer**
 
@@ -353,6 +395,7 @@ On a Mac with a 4K or larger Retina screen. Write a small AppKit app for it, kep
 | Pointer | the arrow over its left half and the crosshair over its right; the script moves between them ten times, 450 ms apart |
 | Scrolling, 36 s | 2600 lines of 14 pt text, moving 900 points a second |
 | Animation, 6 s | 160 coloured circles drifting over a gradient that changes, at 60 pictures a second |
+| Standing still, 10 s, right after the scrolling | the text where the scrolling left it, with nothing on the screen moving |
 | Still, in a run of its own | 40 lines of the same text |
 
 Keep both computers awake for each run with `caffeinate -d -u -t <seconds>`, and leave out a run in which the session reports `remoteScreenLocked`, the window was covered, or the viewer's load (`sysctl vm.loadavg`) was above its number of cores. Count the bytes `marionettectl` receives with `nettop -P -x -L <samples> -s 1 -J time,bytes_in -p <pid>`. Take the shapes and the complete pictures from what `--trace` prints; a complete picture is a frame whose damage covers at least three quarters of the display. Ping the router ten times a second meanwhile, to tell a pause of the network from one of the Mac.
@@ -363,23 +406,38 @@ Keep both computers awake for each run with `caffeinate -d -u -t <seconds>`, and
 
 If any of this fails, stop and go back to the design with the figures.
 
-- [ ] **Step 4: Use it**
+- [ ] **Step 4: Measure it on a slow connection**
 
-In the app, on an iPad or its simulator, against the same Mac in Low Data: type a paragraph, drag a window, select text, scroll a long page, change to Adaptive and back, leave the app for a minute and return. Expected: nothing stays out of date on the screen. Write down how the motion feels. Do the same over a phone's cellular connection if the Mac can be reached that way; if not, report it as not tested.
+The same app and the same rules for leaving out a run, with only the scrolling and the standing still. `marionettectl` slows the connection to 4 Mbit/s and adds 100 ms each way:
 
-- [ ] **Step 5: Write down the protocol facts**
+Run: `.agents/skills/live-testing/scripts/one-session.sh Scripts/with-test-host.sh <script>`, where the script starts the app on the Mac and runs `marionettectl session "$MARIONETTE_TEST_HOST" --mode standard --quality low --tcp-bandwidth 4000 --tcp-delay 100 --trace --seconds 60 --timeout 90`, and `--quality adaptive` in every second run.
+
+Three runs each of Low Data and Adaptive, in turn. Write down for each: the bytes received, the times and number of requests and of repeated ones, the complete pictures a second and the longest wait for one, and how long the screen takes to settle. It has settled at the last update that is followed by 2 s without one, counted from when the scrolling stops. Expected in every Low Data run, beside the Adaptive run that follows it:
+
+- at least as many complete pictures a second as Adaptive
+- no wait for one longer than 2 s, unless Adaptive has one as long
+- settled within 4 s, unless Adaptive takes as long
+- no incremental request sooner than 125 ms after the one before it, and none repeated unless no update began for 2 s
+
+If any of this fails, stop and go back to the design with the figures. This step is required. If no Mac can be reached for it, Low Data is not finished.
+
+- [ ] **Step 5: Use it**
+
+In the app, on an iPad or its simulator, against the same Mac in Low Data: type a paragraph, drag a window, select text, scroll a long page, change to Adaptive and back, leave the app for a minute and return. Expected: nothing stays out of date on the screen. Write down how the motion feels. Do the same over a phone's cellular connection if the Mac can be reached that way; if not, report it as not tested. It adds to Step 4 and does not replace it.
+
+- [ ] **Step 6: Write down the protocol facts**
 
 In the protocol reference, each with the machine and macOS version it was seen on:
 - "Update arming": the interval is ignored for Adaptive pictures. Turned off, the Mac answers requests, but most cursor shapes do not come. Armed for one pixel, the shapes come, and so do the strips that refine the picture, unasked; complete pictures come one for each request. Arming a smaller area replaces the larger one.
 - "Adaptive quality": with updates off altogether, full-size scrolling at 125 ms between requests took as much as automatic updates; with one pixel armed, about 60 % less.
 - A new section, "Scaling (`SetServerScaling`, `0x08`)": at 0.5, a layout of half the pixels and pictures of that size follow, the layout within about 0.1 s; at 1, the whole size comes back.
 
-- [ ] **Step 6: Run everything**
+- [ ] **Step 7: Run everything**
 
 Run: `Scripts/test.sh`, then the `project-review` skill on the finished branch.
 Expected: every package passes, and what the review reports is resolved.
 
-- [ ] **Step 7: Commit**
+- [ ] **Step 8: Commit**
 
 ```bash
 git add Packages/AppleScreenSharing Docs/protocol

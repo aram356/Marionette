@@ -83,6 +83,9 @@ An average hides a pause, so a longer scroll of 36 s was measured too, four time
 6. The picture never stops because a request went unanswered.
 7. In 36 s of scrolling, no wait for a complete picture is longer than 1 s, unless Adaptive has one as long in
    the run beside it.
+8. On a connection held to 4 Mbit/s with 100 ms of delay each way, scrolling shows at least as many complete
+   pictures a second as Adaptive in the run beside it. No wait for one is longer than 2 s, and the screen settles
+   within 4 s of the motion stopping, unless Adaptive takes as long.
 
 ## Not goals
 
@@ -109,9 +112,18 @@ Low Data uses Adaptive's encodings and differs only in who decides when an updat
 **The app asks.** It sends an incremental `FramebufferUpdateRequest`, and the Mac answers when something
 changes. After any update has ended, the next request goes as soon as 125 ms have passed since the last one.
 After a pause a request is therefore already waiting at the Mac, and the first change comes without delay.
+Only the request for the whole picture, which goes with every arming, does not wait.
 
 **Any update counts.** An update the Mac sends unasked is treated like an answer. There is then always a
 next request, and still never more than one in 125 ms.
+
+**A request is repeated only when nothing comes.** If no update has begun 2 s after a request, it goes again.
+Once an update has begun, the app waits for its end, however long that takes: on a slow connection the first
+picture alone can take more than 2 s, and requests sent meanwhile could add to what is already late.
+
+**At most one request waits to be sent.** Every arming starts the 125 ms afresh and cancels a request still
+waiting from before, and so do going to the background, leaving Low Data and the end of the session. Otherwise
+an app that is away for less than 125 ms would send that request too soon after the new one.
 
 **One pixel stays armed.** `AutoFrameBufferUpdate` is sent at interval 0 for the pixel at 0, 0 instead of the
 whole picture, just before the first request, which is the order that was measured. With automatic updates
@@ -125,10 +137,11 @@ and Full are otherwise untouched.
 
 | Case | What the app does |
 |---|---|
-| No update within 2 s of a request | Sends the request again. On a still screen this repeats every 2 s and costs next to nothing |
+| No update begins within 2 s of a request | Sends the request again. On a still screen this repeats every 2 s and costs next to nothing |
+| An update takes longer than 2 s to arrive | Waits for its end, then sends one request |
 | A new layout (another display, another resolution) | Asks for the whole new picture and arms the pixel again, since a layout ends the Mac's arming |
-| An Adaptive picture cannot be decoded | Goes on with exact pictures, as today, at Low Data's pace |
-| The app goes to the background | Turns automatic updates off and sends no requests. On return it asks for the whole picture and arms the pixel |
+| An Adaptive picture cannot be decoded | Goes on with exact pictures, as today, at Low Data's pace. In the background it changes to them without asking for one; the return does that |
+| The app goes to the background | Turns automatic updates off and sends no requests, whatever still arrives. On return it asks for the whole picture and arms the pixel |
 | The computer turns out to speak plain VNC | Uses Adaptive, and the Quality menu marks Adaptive. The computer's setting is kept |
 
 ### What people see
@@ -157,6 +170,9 @@ and Full are otherwise untouched.
 - The measurement is repeated with the finished code, three times for Adaptive and three times for Low Data in
   turn, and checked against goals 2, 3, 4 and 7. Its test app is a throwaway that the plan describes. Both
   qualities are measured with the same app on the same Mac, so it need not be the one used here.
+- A slow connection is measured too, three times for each quality in turn, with the rate and delay of goal 8 that
+  `marionettectl` can impose. This is required. Use over a real cellular network is welcome beside it, and does
+  not replace it.
 - A run counts only if the Mac was unlocked, the test app's window uncovered and the viewer's computer not busy
   from start to end. Runs against a locked screen gave figures that looked plausible.
 - That Mac shows a 4K or larger Retina screen in Standard mode. If one other than the Mac measured here misses
@@ -172,7 +188,9 @@ and Full are otherwise untouched.
 - **Motion over the whole screen may save nothing.** On a locked Mac whose screen kept changing, two runs of Low
   Data took 8.5 and 20.6 Mbit/s and one of Adaptive 18.6. What the screen showed is not known.
 - **Slow connections were barely tried.** The 4 Mbit/s runs are one for each quality, without the longer round
-  trip of a cellular network. A connection that is always full carries no less data with Low Data.
+  trip of a cellular network. Their longest waits were 0.8 s in Low Data and 0.7 s in Adaptive while scrolling,
+  and a still screen settled after 2.0 and 1.8 s. The limits of goal 8 leave room above that for the round trip,
+  which has not been measured. A connection that is always full carries no less data with Low Data.
 - **Nobody has used it yet.** The motion may prove too choppy. The time is one constant, so changing it is
   cheap: 250 ms took about 30 % less for scrolling than 125 ms.
 - **A computer saved with Low Data cannot be read by an older version of the app**, which matters only to
@@ -184,3 +202,5 @@ and Full are otherwise untouched.
 2. 125 ms between requests, rather than 250 ms.
 3. High Performance ignores the choice, and the settings say so in one line.
 4. Plain VNC treats Low Data as Adaptive.
+5. The limits of goal 8 for a slow connection: 2 s for a wait, 4 s to settle, and no fewer complete pictures than
+   Adaptive.
