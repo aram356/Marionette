@@ -15,8 +15,9 @@ feel connected: a change shows as soon as it does in Adaptive, and the pointer h
 
 ## What was measured
 
-An Intel Mac Pro on macOS 26.7.5 with a 3840 × 2160 Retina screen, over a local network with the viewer on Wi-Fi. A test app on the
-Mac played the same steps each time, and a trial version of Low Data in `marionettectl` received them.
+An Intel Mac Pro on macOS 26.7.5 with a 3840 × 2160 Retina screen, over a local network with the viewer on
+Wi-Fi. A test app on the Mac played the same steps each time, and a trial version of Low Data in
+`marionettectl` received them.
 Mbit/s received, averaged over each step of 6 s:
 
 | Picture | Least time between requests | One pixel armed | Runs | Scrolling | Animation | Pointer shapes that arrived |
@@ -55,15 +56,21 @@ The bold row is this design. "One pixel armed" is explained under [Design](#desi
 
 ### Pauses
 
-An average hides a pause, so a longer scroll of 36 s was measured too, once for each quality:
+An average hides a pause, so a longer scroll of 36 s was measured too, four times for each quality:
 
-| Picture | Mbit/s | Complete pictures a second | Longest wait for one | Waits over 0.5 s |
+| Picture | Mbit/s | Complete pictures a second | Longest wait for one, each run | Waits over 0.5 s |
 |---|---|---|---|---|
-| Adaptive, as today | 16.1 | 16.5 | 0.46 s | 0 |
-| Low Data | 6.5 | 6.5 | 0.81 s | 2 |
+| Adaptive, as today | 15.4–18.4 | 15.3–21.8 | 0.07, 0.08, 0.46 and 0.62 s | 2 |
+| Low Data | 6.5–7.3 | 6.5–7.7 | 0.27, 0.27, 0.48 and 0.81 s | 2 |
 
-One of the 6 s scrolls in Low Data had a wait of 1.23 s. The app's request had gone out, and for 1.1 s
-nothing at all arrived. The cause is not known: the network was not watched, and a wait that long came once.
+- **Both qualities pause when the viewer's computer is busy.** It was building other software during some of
+  the runs. Its load was recorded in all but the first of each quality, and there every wait over 0.5 s came
+  while the load was far above its number of cores. In the calmest runs the longest wait was 0.07 s in
+  Adaptive and 0.27 s in Low Data. The router answered within 53 ms throughout.
+- **Sending a request again sooner does not help.** Three more runs did so after 0.5 s. Two had no wait over
+  0.22 s. The third, on a very busy computer, had one of 2.73 s in spite of the repeated requests.
+- **One wait is unexplained**: 1.23 s in one of the 6 s scrolls in Low Data. The app's request had gone out, and
+  for 1.1 s nothing at all arrived. Neither the network nor the computer's load was watched then.
 
 ## Goals
 
@@ -150,8 +157,8 @@ and Full are otherwise untouched.
 - The measurement is repeated with the finished code, three times for Adaptive and three times for Low Data in
   turn, and checked against goals 2, 3, 4 and 7. Its test app is a throwaway that the plan describes. Both
   qualities are measured with the same app on the same Mac, so it need not be the one used here.
-- A run counts only if the Mac was unlocked and the test app's window uncovered from start to end. Runs against
-  a locked screen gave figures that looked plausible.
+- A run counts only if the Mac was unlocked, the test app's window uncovered and the viewer's computer not busy
+  from start to end. Runs against a locked screen gave figures that looked plausible.
 - That Mac shows a 4K or larger Retina screen in Standard mode. If one other than the Mac measured here misses
   goal 2, the figures go to whoever approved this design before anything is changed.
 - `Scripts/test.sh` and the UI tests pass.
@@ -160,8 +167,8 @@ and Full are otherwise untouched.
 
 - **One Mac was measured.** Another macOS version, or a Mac with Apple silicon in Standard mode, may save
   less.
-- **Pauses may be more frequent than in Adaptive.** Two waits over 0.5 s in 36 s, against none, are too few to
-  tell. Sending a request again after 2 s would not have shortened any of them.
+- **A pause is easier to notice than in Adaptive**, because fewer pictures come around it. An iPad or iPhone was
+  not measured.
 - **Motion over the whole screen may save nothing.** On a locked Mac whose screen kept changing, two runs of Low
   Data took 8.5 and 20.6 Mbit/s and one of Adaptive 18.6. What the screen showed is not known.
 - **Slow connections were barely tried.** The 4 Mbit/s runs are one for each quality, without the longer round
