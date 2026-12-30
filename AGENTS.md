@@ -17,6 +17,16 @@ the Xcode project is generated from `project.yml`.
 | Making the App Store's screenshots and other pictures | [Docs/app-store-assets.md](Docs/app-store-assets.md) |
 | What a change needs before it is submitted | [CONTRIBUTING.md](CONTRIBUTING.md) |
 
+## Commands
+
+| To | Run |
+|---|---|
+| Set up a clone or a new git worktree | `Scripts/bootstrap.sh` |
+| Run the unit tests of every package | `Scripts/test.sh` |
+| Run the UI tests on an iPhone and an iPad simulator | `Scripts/ui-test.sh` |
+
+[Docs/testing.md](Docs/testing.md) says how to run one package, one device or one test.
+
 ## Skills
 
 Procedures for recurring work are in `.agents/skills/<name>/SKILL.md`. Read the one that fits before

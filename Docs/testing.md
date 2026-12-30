@@ -1,12 +1,22 @@
 # Testing
 
-Run `Scripts/bootstrap.sh` once before anything below. In the commands, replace each `<…>` with a
-value; `xcrun simctl list devices available` lists the simulators and their identifiers.
+Run `Scripts/bootstrap.sh` once in each clone, and once in each git worktree, before anything below. A
+new worktree has no submodules, OpenSSL build, Xcode project or `.env`, even when the clone it belongs
+to has them; the script makes all but `.env`, which [Local settings](#local-settings) covers.
+
+In the commands, replace each `<…>` with a value; `xcrun simctl list devices available` lists the
+simulators and their identifiers.
 
 ## Local settings
 
-Scripts read the settings that belong to one person's set-up from `.env` at the root of the clone,
-which git ignores. `.env.example` lists the keys; a variable set in the environment wins over the file.
+Scripts read the settings that belong to one person's set-up from `.env` at the root of the clone or
+worktree they are in, which git ignores. `.env.example` lists the keys; a variable set in the
+environment wins over the file. `Scripts/env.sh set` creates the file if there is none.
+
+To use the clone's settings in a worktree, put `MARIONETTE_ENV_FILE=<clone>/.env` in the environment of
+every command that reads them, or in front of it when each command gets a new shell. Saved with
+`Scripts/env.sh set`, that variable has no effect. Paths in the shared file have to be absolute, as
+`Scripts/env.sh set` saves them: a relative one is taken from the worktree.
 
 | Key | What it is | Used by |
 |---|---|---|
@@ -51,17 +61,27 @@ an hour for each:
 Scripts/ui-test.sh                      # builds, then runs the suite on the iPhone and on the iPad
 Scripts/ui-test.sh --pause-vms iphone   # one device; UTM's running virtual machines stopped meanwhile
 Scripts/ui-test.sh --no-build ipad -only-testing:MarionetteUITests/SessionFlowTests/testKeyboardAccessory
+Scripts/ui-test.sh --no-build ipad -- -only-testing:MarionetteUITests/SessionFlowTests/testKeyboardAccessory -test-iterations 5
 ```
 
 A failure from this script is the test's or the app's, not left-over state. It keeps its own
 simulators, named "Marionette UI Tests …", and gives each run a fresh clone of a template that has
 been through its first boot, so nothing from an earlier run, another test or someone's own use of a
 simulator carries over. Results are kept in `Artifacts/ui-tests/<device>/`; open one in Xcode for a
-failure's screenshots. What it cannot control, it checks:
+failure's screenshots.
 
-- Run one UI test run at a time, with no other simulator booted. Two simulators, or one beside a
-  virtual machine, make a Mac with 16 GB swap, and taps and waits then outlast the tests' timeouts.
-  The script refuses a second run and warns about booted simulators and about swap in use.
+A test that fails in the full run has failed, even if it then passes on its own. Look for the cause,
+starting with the failure's screenshots, and fix it. If the test passes on its own and you cannot find
+the cause, you can still submit the pull request: report the test as failed, with what its screenshots
+show, what you ruled out and how often it passed on its own, and the reviewer decides. The last command
+above runs one test five times.
+
+What the script cannot control, it checks:
+
+- Run one UI test run at a time on a Mac, whichever clone or worktree it is in, with no other
+  simulator booted. Two simulators, or one beside a virtual machine, make a Mac with 16 GB swap, and
+  taps and waits then outlast the tests' timeouts. The script refuses a second run and warns about
+  booted simulators and about swap in use.
 - `--pause-vms` saves and stops a UTM virtual machine that can save its state, and asks one that
   cannot to shut down; both are started again when the run ends. A VNC server inside a guest that
   shut down has to be started again by hand.
