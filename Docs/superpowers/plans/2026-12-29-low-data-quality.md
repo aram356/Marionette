@@ -17,7 +17,7 @@
 - No update begins within 2 s of a request: send it again. While an update is arriving, nothing is repeated, even if updates are armed again in the middle of it.
 - At most one request waits to be sent. Every arming, the background, leaving Low Data and the end of the session cancel it.
 - Texts, exactly: "Low Data" and "Low Data applies in Standard mode." Each new string has a zh-Hans value, which a native speaker should check.
-- High Performance and plain VNC keep the qualities they offer today.
+- High Performance and plain VNC keep the qualities they offer today, in a session and in the settings of a computer known to be a plain VNC server.
 - Adaptive and Full send the same messages as before this change.
 - `RemoteDesktopCore` changes by adding; every exhaustive `switch` in `Packages/`, `App/` and `Tools/` handles the new case.
 - Code, comments and tests follow `Docs/coding-guide.md`: timing constants live in `SessionTiming` with the measurement behind them, and tests poll with `until`, never sleep.
@@ -29,31 +29,34 @@
 2. The Mac's resolution changes, or the person picks another display: the new picture appears, still at Low Data's pace. (Task 3)
 3. A request is never answered, or its answer takes longer than 2 s on a slow connection, even while the layout or the quality changes: the picture goes on, and requests do not pile up. (Tasks 2 and 3)
 4. The Mac sends updates nobody asked for, as it does to sharpen the picture: requests stay 125 ms apart. (Task 2)
-5. A computer saved with Low Data connects in High Performance, where nothing changes, or turns out to speak plain VNC, where it connects at Adaptive and the menu marks Adaptive. (Tasks 3 and 1)
+5. A computer saved with Low Data connects in High Performance, where nothing changes, or turns out to speak plain VNC, where it connects at Adaptive, the menu marks Adaptive, and its settings stop offering Low Data. (Tasks 3, 1 and 4)
 
 ## Files
 
 | File | Change |
 |---|---|
 | `Packages/RemoteDesktopCore/Sources/RemoteDesktopCore/Capabilities.swift` | `QualityPreset.lowData` |
-| `Packages/MarionetteKit/Sources/MarionetteKit/ComputerConfiguration.swift` | `Quality.lowData`, `Quality.preset` |
+| `Packages/MarionetteKit/Sources/MarionetteKit/ComputerConfiguration.swift` | `Quality.lowData`, `Quality.preset`; which qualities a computer is offered, and which is shown |
 | `Packages/MarionetteKit/Sources/MarionetteKit/Presentation.swift` | names of the qualities |
 | `Packages/MarionetteKit/Sources/MarionetteKit/SessionModel.swift` | the session's quality from the computer's, and what is shown when it is not offered |
+| `Packages/RemoteDesktopCore/Sources/RemoteDesktopSimulated/SimulationScenario.swift`, `SimulatedCapabilities.swift` | the qualities each scenario offers |
 | `Packages/SwiftVNCClient/Sources/VNCBackend/VNCBackend.swift` | Low Data means Adaptive |
 | `Packages/AppleScreenSharing/Sources/AppleScreenSharing/UpdatePacer.swift` | new: when the next request may go |
 | `Packages/AppleScreenSharing/Sources/AppleScreenSharing/ARDEngine.swift` | sends the requests |
 | `Packages/AppleScreenSharing/Sources/AppleScreenSharing/ARDSessionCore.swift` | two times and a clock in `SessionTiming`; the request that waits, cancelled when the session ends |
 | `Packages/AppleScreenSharing/Sources/AppleScreenSharing/AppleScreenSharingBackend.swift` | `ARDQuality` offers the preset |
 | `App/Marionette/Editor/ComputerEditorView.swift`, `Session/SessionTools.swift`, `MarionetteCommands.swift` | the picker and the two menus |
+| `App/Marionette/Resources/Localizable.xcstrings`, `Packages/MarionetteKit/Sources/MarionetteKit/Resources/Localizable.xcstrings` | the new texts, and the qualities' names moved from the first to the second |
 | `Tools/marionettectl/Sources/marionettectl/Session.swift`, `main.swift` | `--quality low`, changing the quality from a script, and how much of the display each frame changes |
 | `Docs/protocol/apple-screen-sharing.md` | what the measurements showed |
+| `README.md` | Standard mode's qualities |
 
 ---
 
 ### Task 1: The choice, its names and where it does not apply
 
 **Files:**
-- Modify: `Capabilities.swift`, `ComputerConfiguration.swift`, `Presentation.swift`, `SessionModel.swift`, `VNCBackend.swift`, `ARDEngine.swift` (`setQuality`, `start`), `Session.swift` and `main.swift` of `marionettectl` (paths above)
+- Modify: `Capabilities.swift`, `ComputerConfiguration.swift`, `Presentation.swift`, `SessionModel.swift`, `SimulationScenario.swift`, `SimulatedCapabilities.swift`, `VNCBackend.swift`, `ARDEngine.swift` (`setQuality`, `start`), `Session.swift` and `main.swift` of `marionettectl` (paths above)
 - Test: `Packages/MarionetteKit/Tests/MarionetteKitTests/PresentationTests.swift`, `LibraryTests.swift`, `SessionModelTests.swift`; `Packages/SwiftVNCClient/Tests/VNCBackendTests/VNCBackendTests.swift`
 
 **Interfaces:**
@@ -63,6 +66,10 @@
   - `ComputerConfiguration.Quality.preset: QualityPreset`
   - `QualityPreset.title: String`: "Adaptive Quality", "Full Quality", "Low Data"
   - `ComputerConfiguration.Quality.title: String`: "Adaptive", "Full", "Low Data"
+  - `ComputerConfiguration.offeredQualities: [Quality]`, what the settings list: all of them, or Adaptive and Full when `isKnownVNCServer`
+  - `ComputerConfiguration.effectiveQuality: Quality`, what the settings show as chosen: `quality`, or Adaptive where that is not offered
+  - `ComputerConfiguration.mayIgnoreLowData: Bool`: `effectiveQuality` is Low Data and `effectiveMode` is not Standard
+  - `SimulationScenario.qualityPresets: [QualityPreset]`, all of them unless a scenario says otherwise
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -85,6 +92,21 @@
     let read = try JSONDecoder().decode(ComputerConfiguration.self, from: JSONEncoder().encode(computer))
     #expect(read.quality == .lowData)
 }
+
+@Test func aKnownVNCServerIsNotOfferedLowData() {
+    var computer = ComputerConfiguration(host: "a.local", backendID: BackendID.vnc)
+    computer.quality = .lowData
+    #expect(computer.offeredQualities == [.adaptive, .full])
+    #expect(computer.effectiveQuality == .adaptive)
+    #expect(!computer.mayIgnoreLowData)
+    computer.backendID = BackendID.appleScreenSharing
+    #expect(computer.offeredQualities == [.adaptive, .full, .lowData])
+    #expect(computer.effectiveQuality == .lowData, "the user's own choice is kept for when it turns out to be a Mac")
+    #expect(computer.mayIgnoreLowData)
+    computer.tunnel.isEnabled = true
+    #expect(computer.effectiveQuality == .lowData)
+    #expect(!computer.mayIgnoreLowData, "a tunnel allows Standard mode only, which has it")
+}
 ```
 
 `SessionModelTests.swift`, connecting the way that file's other tests do, once with the simulated `standard` scenario and once with `vnc`:
@@ -96,23 +118,25 @@
 #expect(model.features.qualityPresets == [.adaptive, .full])
 #expect(model.quality == .adaptive)
 #expect(model.computer.quality == .lowData)
+// aComputerThatTurnsOutToBeAMacUsesItsLowData: a computer with .lowData and backendID "vnc", scenario "standard"
+#expect(model.quality == .lowData)
 ```
 
 `VNCBackendTests.swift`: add `(.lowData, [Int32(-24)])` to the arguments of `theChosenQualityIsWhatTheServerIsAskedFor`.
 
 - [ ] **Step 2: Run them to see them fail**
 
-Run: `swift test --package-path Packages/MarionetteKit --filter "eachQualityHasAName|aComputersLowDataChoiceIsKept|aSessionStartsAtTheComputersQuality|aQualityTheSessionDoesNotOffer"`
+Run: `swift test --package-path Packages/MarionetteKit --filter "eachQualityHasAName|aComputersLowDataChoiceIsKept|aKnownVNCServerIsNotOffered|aSessionStartsAtTheComputersQuality|aQualityTheSessionDoesNotOffer|aComputerThatTurnsOutToBeAMac"`
 Expected: the build fails with "type 'QualityPreset' has no member 'lowData'".
 
 - [ ] **Step 3: Add the cases, the mapping and the names**
 
-- `SessionModel.init` takes `computer.quality.preset`.
+- `SessionModel.init` takes `computer.quality.preset`, not the quality shown in the settings: every connection first asks a computer last found to be a VNC server whether it is a Mac, and if it is, the kept choice applies.
 - `SessionModel.setFeatures(_:)`: when the new presets are not empty and do not contain `quality`, `quality` becomes `.adaptive`. Empty presets (High Performance) leave it, so that a later fall back to Standard still uses it.
-- The simulated back end offers `[.adaptive, .full]` in the `vnc` scenario and all presets in the other Standard ones.
+- `SimulationScenario.genericVNC`, which the `vnc` scenario starts from, sets `qualityPresets` to `[.adaptive, .full]`. `SimulatedQuality` gets its presets from the scenario instead of listing all of them.
 - `VNCQualityControl.quality(for: .lowData)` is `.automatic`.
 - `ARDEngine` treats `.lowData` as `.adaptive` in this task: `start()` and `setQuality(_:)` send `Encoding.standardAdaptive` for it. `ARDQuality.supportedPresets` stays as it is until Task 3.
-- `marionettectl`: `--quality low` and its line in `usage`, and a `--script` step `quality:adaptive`, `quality:full` or `quality:low`, which calls `setPreset` in the running session. In Standard mode, `--trace` prints a line for each frame with the share of the display its damage covers.
+- `marionettectl`: `--quality low` and its line in `usage`, and a `--script` step `quality:adaptive`, `quality:full` or `quality:low`, which calls `setPreset` in the running session. In Standard mode, `--trace` prints a line for each frame with the display it is of and the share of that display its damage covers.
 
 - [ ] **Step 4: Run the packages' tests, and build the tool**
 
@@ -261,7 +285,8 @@ git commit -m "Work out when Low Data's next update request may go"
 - Produces:
   - `ARDQuality.supportedPresets == [.adaptive, .full, .lowData]`
   - `ARDSessionCore.Shared.updateRequest: Task<Void, Never>?`, the one request that waits to be sent
-  - a line in `--trace` for each of Low Data's requests, which says whether it repeats one and whether an update is arriving
+  - in `--trace`, a line for each of Low Data's requests, those for the whole picture included. It says what was asked, how many milliseconds after the last one, rounded down, by `updateClock`, and whether an update was arriving
+  - in `--trace`, the position of each display in the `layout:` line: "3840 × 2160 at 0, 0"
   - in the scripted Mac: `func sendLayout(width: Int, height: Int)`, after which its screen has that size; `func sendBrokenAdaptivePicture()`; `func openUpdate()`, which begins an update and leaves it open, and `func closeUpdate()`, which ends it with a `lastRect` rectangle. While it is open, pointer positions, layouts and broken pictures go into it, and everything else the Mac sends, its answers included, waits for the end
 
 - [ ] **Step 1: Write the failing tests**
@@ -286,7 +311,17 @@ The two tests that open an update need one check more. A request repeated during
 | `leavingLowDataHandsThePaceBackToTheMac`, for `.adaptive` and `.full` | `setPreset`; a `repaint`; 10 s pass; `suspend()`; still one connection | `[pixel, whole, whole, all, off]` |
 | `choosingLowDataInARunningSessionTakesOverThePace` | from Adaptive, `setPreset(.lowData)`; its picture; 125 ms pass | `[whole, all, pixel, whole, next]` |
 | `aNewLayoutKeepsLowDatasPace` | `sendLayout(width: 96, height: 64)`; its picture; 125 ms pass | `[pixel, whole, pixel]`, then a request for the whole 96 × 64 and an incremental one of that size |
+| `theTraceSaysHowLongAfterTheLastEachRequestWent`, which also collects what `diagnostics` gets | 125 ms pass; 2 s pass; 40.9 ms pass; the same layout sent again, and a pointer position the test waits for | `[pixel, whole, next, next, pixel, whole]` |
 | `endingTheSessionLeavesNoRequestWaiting` | `updateRequest` is not `nil`; a `repaint`; `disconnect()` | `updateRequest` is `nil` |
+
+The lines that `theTraceSaysHowLongAfterTheLastEachRequestWent` expects, beside one that begins "layout: 64 × 48 at 0, 0":
+
+```text
+Low Data: asked for the whole picture, while an update arrives
+Low Data: asked for changes, 125 ms after the last request
+Low Data: asked again, 2000 ms after the last request
+Low Data: asked for the whole picture, 40 ms after the last request, while an update arrives
+```
 
 `highPerformanceIgnoresLowData`, in `ScriptedHighPerformanceTests`: a session with `quality` `.lowData` arms the whole screen and never `pixel`.
 
@@ -300,7 +335,8 @@ Expected: the build fails because `Shared` has no `updateRequest`. With that pro
 - **`armUpdates(requestingWholePicture:)`** begins by cancelling `updateRequest` and dropping the pacer, whatever the quality. In Standard mode, in Low Data and in front, it then arms interval 0 for 1 × 1, requests as today, and starts a new `UpdatePacer` with that request, giving it `isReceivingUpdate`. Adaptive, Full and High Performance keep today's order, the request first. High Performance has to be told apart here because a session keeps the computer's quality in that mode too. In the background, updates are turned off as today, and there is no pacer.
 - **`isReceivingUpdate`**, a property of the engine, is set at every `.updateBegan` and cleared at every `.updateEnded`, in every quality and in the background too. It outlives the pacers. A layout and a broken picture are handled in the middle of an update, and a change of quality or a return can fall into one; a pacer that did not know would repeat its request after 2 s while the update is still arriving.
 - **`.updateBegan` and `.updateEnded`** also tell the pacer, the latter after `publishDamage()`. Whenever `next` changes, `updateRequest` is cancelled and, unless the session has ended, replaced by a task that sleeps until `next` by `updateClock`. That one task serves both the paced request and the repeat.
-- **When the task wakes**, back on the engine, it sends nothing if it was cancelled, if the session is in the background, or if the pacer's `next` is `nil` or later than now. Otherwise it sends the incremental request for the current layout, notes it for `--trace` with `isRepeat` and `isReceivingUpdate`, and tells the pacer.
+- **When the task wakes**, back on the engine, it sends nothing if it was cancelled, if the session is in the background, or if the pacer's `next` is `nil` or later than now. Otherwise it sends the incremental request for the current layout, notes it for `--trace`, and tells the pacer.
+- **The trace** goes through `ARDSessionCore.note`. The engine keeps the time of Low Data's last request itself, since a pacer ends at every arming and a request sent too soon after one has to show too.
 - **`finish(_:)`** cancels `updateRequest` and sets it to `nil` where it does the same for `pointerNudge`; every end of a session passes there.
 - **`setQuality(_:)`:** send the encodings (`standardAdaptive` for Low Data). To or from Low Data, call `armUpdates(requestingWholePicture: true)`; between Adaptive and Full, send what is sent today.
 - **`writeAdaptive(_:to:)`:** on a failure in Low Data, keep `quality`, send `Encoding.standardFull` and call `armUpdates(requestingWholePicture: true)`. In front that asks for the whole picture and starts the pace afresh. In the background it asks for nothing, and `resume()` asks for the whole picture as it always does. Adaptive's own recovery stays as it is: it sends its request in the background too, which this plan leaves alone.
@@ -328,7 +364,7 @@ Read the `ui-review` skill first.
 - Test: `App/MarionetteUITests/SessionFlowTests.swift`
 
 **Interfaces:**
-- Consumes: both `title` properties from Task 1
+- Consumes: both `title` properties, `offeredQualities`, `effectiveQuality` and `mayIgnoreLowData` from Task 1
 
 - [ ] **Step 1: Write the failing UI tests**
 
@@ -342,6 +378,21 @@ func testLowDataCanBeChosenInAStandardSession() {
     app.tool("Quality").tap()
     XCTAssertTrue(app.buttons["Low Data"].waitToExist().isSelected)
 }
+
+/// The demo library's Build Server was last found to be a plain VNC server.
+@MainActor
+func testAPlainVNCServerIsNotOfferedLowData() {
+    let app = XCUIApplication.marionette()
+    app.buttons["computer-Build Server"].waitToExist().press(forDuration: 1.0)
+    app.buttons["Edit"].waitToExist().tap()
+    app.element("address").waitToExist()
+    let display = app.staticTexts["Display"]
+    for _ in 0..<4 where !display.isHittable { app.swipeUp() }
+    display.waitToExist().tap()
+    app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Quality")).firstMatch.waitToExist().tap()
+    app.buttons["Full"].waitToExist()
+    XCTAssertFalse(app.buttons["Low Data"].exists)
+}
 ```
 
 `marionette(…)` launches the app. Quality is not among the tools the toolbar starts with, so it is in the More menu, which `tool(_:)` opens.
@@ -350,12 +401,22 @@ func testLowDataCanBeChosenInAStandardSession() {
 
 - [ ] **Step 2: Run them to see them fail**
 
-Run: `Scripts/ui-test.sh ipad -only-testing:MarionetteUITests/SessionFlowTests/testLowDataCanBeChosenInAStandardSession -only-testing:MarionetteUITests/SessionFlowTests/testTheEditorSaysWhereLowDataApplies`
-Expected: both fail because "Low Data" does not exist, the first with the Quality menu open. A failure to find "Quality" is a fault in the test: correct that before going on.
+Run: `Scripts/ui-test.sh ipad -only-testing:MarionetteUITests/SessionFlowTests/testLowDataCanBeChosenInAStandardSession -only-testing:MarionetteUITests/SessionFlowTests/testTheEditorSaysWhereLowDataApplies -only-testing:MarionetteUITests/SessionFlowTests/testAPlainVNCServerIsNotOfferedLowData`
+Expected: the first two fail because "Low Data" does not exist, the first of them with the Quality menu open. The third passes already; it is there for the picker of Step 3. A failure to find "Quality" is a fault in the test: correct that before going on.
 
 - [ ] **Step 3: Use the names, and add the footer**
 
-The picker lists `ComputerConfiguration.Quality.allCases` by `title`; both menus use `QualityPreset.title` in place of their own two texts. The footer of the Display section shows the sentence while `quality == .lowData` and `effectiveMode != .standard`, in place of the one about Fit This Device. Then run `Scripts/sync-string-catalogs.py`, add the zh-Hans values, and remove the app's entries that are no longer used.
+The picker lists `configuration.offeredQualities` by `title`. It shows `effectiveQuality` and writes `quality`, the way `displayBinding` does for the picker above it. Both menus use `QualityPreset.title` in place of their own two texts. The footer of the Display section shows the sentence while `mayIgnoreLowData`, in place of the one about Fit This Device.
+
+Then bring the String Catalogs in line. The script reads what the compiler extracted, so build first:
+
+```bash
+xcodebuild build -project Marionette.xcodeproj -scheme Marionette \
+    -destination 'generic/platform=iOS Simulator' -derivedDataPath DerivedData
+Scripts/sync-string-catalogs.py
+```
+
+Expected: `MarionetteKit`'s catalog gains the qualities' names and the app's gains the sentence. The script lists "Adaptive", "Full", "Adaptive Quality" and "Full Quality" as stale in the app's catalog, kept for their translations: copy their zh-Hans values to the new entries and delete the old ones. Add zh-Hans values for the new texts.
 
 - [ ] **Step 4: Run the UI suite on both devices**
 
@@ -380,7 +441,7 @@ git commit -m "Offer Low Data in a computer's settings and the Quality menu"
 Read the `live-testing` and `protocol-research` skills first.
 
 **Files:**
-- Modify: `Packages/AppleScreenSharing/Tests/AppleScreenSharingTests/LiveTests.swift`, `Docs/protocol/apple-screen-sharing.md`
+- Modify: `Packages/AppleScreenSharing/Tests/AppleScreenSharingTests/LiveTests.swift`, `Docs/protocol/apple-screen-sharing.md`, `README.md`
 
 **Interfaces:**
 - Consumes: everything above; `marionettectl session <mac> --mode standard --quality low`, and its script steps `quality:` and `snap:`
@@ -434,29 +495,47 @@ Three runs each of Low Data and Adaptive, in turn. Write down for each: the byte
 - at least as many complete pictures a second as Adaptive
 - no wait for one longer than 2 s, unless Adaptive has one as long
 - settled within 4 s, unless Adaptive takes as long
-- no incremental request sooner than 125 ms after the one before it, and none repeated sooner than 2 s after it or while an update was arriving
+- in the trace, at least 125 ms before each "asked for changes", and at least 2000 ms before each "asked again", which never says "while an update arrives". Judge this by the milliseconds in the line, not by the time in front of it, which goes in steps of 10 ms. A request for the whole picture may go at any time
 
 If any of this fails, stop and go back to the design with the figures. This step is required. If no Mac can be reached for it, Low Data is not finished.
 
-- [ ] **Step 5: Use it**
+- [ ] **Step 5: Measure it with two displays**
+
+Standard mode shows all of a Mac's displays side by side unless the person picks one. On a Mac with two physical displays, run `marionettectl` as in Step 3 with `--physical all`. The app opens a window on each display, and both scroll at once for 36 s. The pointer step comes before that. Two runs each of Adaptive and Low Data, in turn.
+
+Write down where the `layout:` line puts each display, and whether one of them covers pixel 0, 0, which is the one Low Data arms. Count complete pictures for each display: a frame that changes at least three quarters of that display. Expected:
+
+- scrolling in Low Data takes at most half of Adaptive's mean
+- on each display, no wait for a complete picture longer than 1 s, unless Adaptive has one as long in the run beside it
+- at least 8 of the 10 pointer shapes arrive
+
+If any of this fails, stop and go back to the design with the figures. The same goes for an arrangement in which no display covers pixel 0, 0 and the shapes stop coming. A smaller display to the left of the main one and lower than it may be such an arrangement; try it only if the Mac's owner agrees to arrange the displays that way.
+
+Without a Mac that has two displays, report this step as not tested, in the pull request and in the protocol reference.
+
+- [ ] **Step 6: Use it**
 
 In the app, on an iPad or its simulator, against the same Mac in Low Data: type a paragraph, drag a window, select text, scroll a long page, change to Adaptive and back, leave the app for a minute and return. Expected: nothing stays out of date on the screen. Write down how the motion feels. Do the same over a phone's cellular connection if the Mac can be reached that way; if not, report it as not tested. It adds to Step 4 and does not replace it.
 
-- [ ] **Step 6: Write down the protocol facts**
+- [ ] **Step 7: Write down the protocol facts**
 
 In the protocol reference, each with the machine and macOS version it was seen on:
 - "Update arming": the interval is ignored for Adaptive pictures. Turned off, the Mac answers requests, but most cursor shapes do not come. Armed for one pixel, the shapes come, and so do the strips that refine the picture, unasked; complete pictures come one for each request. Arming a smaller area replaces the larger one.
 - "Adaptive quality": with updates off altogether, full-size scrolling at 125 ms between requests took as much as automatic updates; with one pixel armed, about 60 % less.
 - A new section, "Scaling (`SetServerScaling`, `0x08`)": at 0.5, a layout of half the pixels and pictures of that size follow, the layout within about 0.1 s; at 1, the whole size comes back.
 
-- [ ] **Step 7: Run everything**
+- [ ] **Step 8: Name it in the README**
+
+Under "Features", Standard mode becomes: "*Standard*: Full, Adaptive or Low Data quality, any of the Mac's physical displays, and curtain mode." The line about VNC servers stays.
+
+- [ ] **Step 9: Run everything**
 
 Run: `Scripts/test.sh`, then the `project-review` skill on the finished branch.
 Expected: every package passes, and what the review reports is resolved.
 
-- [ ] **Step 8: Commit, with the `Assisted-by` lines**
+- [ ] **Step 10: Commit, with the `Assisted-by` lines**
 
 ```bash
-git add Packages/AppleScreenSharing Docs/protocol
+git add Packages/AppleScreenSharing Docs/protocol README.md
 git commit -m "Check Low Data against a Mac and record what it showed"
 ```

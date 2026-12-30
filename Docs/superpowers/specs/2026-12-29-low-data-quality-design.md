@@ -91,7 +91,7 @@ An average hides a pause, so a longer scroll of 36 s was measured too, four time
 
 - **High Performance.** It has no quality choice and gets none. The app already uses the Mac's lighter video
   profile on cellular and metered networks.
-- **Plain VNC.** It keeps its two qualities.
+- **Plain VNC.** It keeps its two qualities, in a session and in a computer's settings.
 - **Turning Low Data on by itself**, from the connection's speed or iOS's Low Data Mode.
 - **A setting for the rate.**
 
@@ -144,11 +144,12 @@ and Full are otherwise untouched.
 | A new layout (another display, another resolution) | Asks for the whole new picture and arms the pixel again, since a layout ends the Mac's arming |
 | An Adaptive picture cannot be decoded | Goes on with exact pictures, as today, at Low Data's pace. In the background it changes to them without asking for one; the return does that |
 | The app goes to the background | Turns automatic updates off and sends no requests, whatever still arrives. On return it asks for the whole picture and arms the pixel |
-| The computer turns out to speak plain VNC | Uses Adaptive, and the Quality menu marks Adaptive. The computer's setting is kept |
+| The computer turns out to speak plain VNC | Uses Adaptive, and the Quality menu marks Adaptive. The stored choice is kept, and applies if the computer answers as a Mac another time |
 
 ### What people see
 
-- **In a computer's settings**, the Quality picker gets **Low Data** after Full.
+- **In a computer's settings**, the Quality picker gets **Low Data** after Full. A computer last found to be a plain
+  VNC server keeps the two it has: if Low Data was saved for it, the picker shows Adaptive and the choice is kept.
 - **In a session**, the Quality menu gets **Low Data** after Full Quality, in the toolbar and in the iPad's
   menu bar. High Performance sessions still have no Quality menu.
 - **One line of text**, under the picker while Low Data is chosen and the computer's mode is not Standard:
@@ -175,6 +176,8 @@ and Full are otherwise untouched.
 - A slow connection is measured too, three times for each quality in turn, with the rate and delay of goal 8 that
   `marionettectl` can impose. This is required. Use over a real cellular network is welcome beside it, and does
   not replace it.
+- A Mac with two displays, both shown, is measured against goals 2, 4 and 7, with complete pictures counted for each
+  display. If none is at hand, this is reported as not tested.
 - A run counts only if the Mac was unlocked, the test app's window uncovered and the viewer's computer not busy
   from start to end. Runs against a locked screen gave figures that looked plausible.
 - That Mac shows a 4K or larger Retina screen in Standard mode. If one other than the Mac measured here misses
@@ -185,6 +188,10 @@ and Full are otherwise untouched.
 
 - **One Mac was measured.** Another macOS version, or a Mac with Apple silicon in Standard mode, may save
   less.
+- **Several displays were not tried.** Standard mode shows all of a Mac's displays side by side unless the person
+  picks one, and the Mac measured here showed one. With two, one request may not bring a complete picture of both,
+  and the strips may cost more. The armed pixel may also lie on no display in some arrangements, and pointer shapes
+  might then stop coming.
 - **A pause is easier to notice than in Adaptive**, because fewer pictures come around it. An iPad or iPhone was
   not measured.
 - **Motion over the whole screen may save nothing.** On a locked Mac whose screen kept changing, two runs of Low
@@ -203,6 +210,7 @@ and Full are otherwise untouched.
 1. Full size, rather than half size as the issue first proposed.
 2. 125 ms between requests, rather than 250 ms.
 3. High Performance ignores the choice, and the settings say so in one line.
-4. Plain VNC treats Low Data as Adaptive.
+4. Plain VNC treats Low Data as Adaptive, and the settings of a computer known to be a plain VNC server do not
+   offer it.
 5. The limits of goal 8 for a slow connection: 2 s for a wait, 4 s to settle, and no fewer complete pictures than
    Adaptive.
