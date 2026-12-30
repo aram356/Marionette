@@ -28,7 +28,8 @@ A pull request is ready when all of this holds:
 5. **The description says** what changes and why, how it was tested, and what could not be tested
    (for example, anything that needs hardware you do not have).
 
-Keep a pull request to one subject, and its commits to steps that each build and pass the tests.
+Keep a pull request to one subject, and its commits to steps that each build and pass the tests. Test
+results go in the description, not in a commit of their own.
 
 ## AI-assisted contributions
 

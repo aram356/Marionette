@@ -1,7 +1,11 @@
 # Testing
 
-Run `Scripts/bootstrap.sh` once before anything below. In the commands, replace each `<…>` with a
-value; `xcrun simctl list devices available` lists the simulators and their identifiers.
+Run `Scripts/bootstrap.sh` once in each clone, and once in each git worktree, before anything below. A
+new worktree has no submodules, OpenSSL build, Xcode project or `.env`, even when the clone it belongs
+to has them; the script makes all but `.env`.
+
+In the commands, replace each `<…>` with a value; `xcrun simctl list devices available` lists the
+simulators and their identifiers.
 
 ## Local settings
 
@@ -57,11 +61,17 @@ A failure from this script is the test's or the app's, not left-over state. It k
 simulators, named "Marionette UI Tests …", and gives each run a fresh clone of a template that has
 been through its first boot, so nothing from an earlier run, another test or someone's own use of a
 simulator carries over. Results are kept in `Artifacts/ui-tests/<device>/`; open one in Xcode for a
-failure's screenshots. What it cannot control, it checks:
+failure's screenshots.
 
-- Run one UI test run at a time, with no other simulator booted. Two simulators, or one beside a
-  virtual machine, make a Mac with 16 GB swap, and taps and waits then outlast the tests' timeouts.
-  The script refuses a second run and warns about booted simulators and about swap in use.
+A test that fails in the full run and passes on its own has still failed. Report it as failed, with
+what its screenshots show and how often it passed on its own, and look for the cause.
+
+What the script cannot control, it checks:
+
+- Run one UI test run at a time on a Mac, whichever clone or worktree it is in, with no other
+  simulator booted. Two simulators, or one beside a virtual machine, make a Mac with 16 GB swap, and
+  taps and waits then outlast the tests' timeouts. The script refuses a second run and warns about
+  booted simulators and about swap in use.
 - `--pause-vms` saves and stops a UTM virtual machine that can save its state, and asks one that
   cannot to shut down; both are started again when the run ends. A VNC server inside a guest that
   shut down has to be started again by hand.
