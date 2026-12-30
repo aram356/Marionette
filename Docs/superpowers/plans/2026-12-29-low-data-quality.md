@@ -14,19 +14,20 @@
 
 - Low Data uses `Encoding.standardAdaptive` at the picture's full size. An incremental request goes no sooner than 125 ms after the request before it. The request for the whole picture that goes with an arming is sent at once.
 - Automatic updates in Low Data: interval 0 over the pixel at 0, 0 (width 1, height 1), sent before the request for the whole picture.
-- No update begins within 2 s of a request: send it again. While an update is arriving, nothing is repeated.
+- No update begins within 2 s of a request: send it again. While an update is arriving, nothing is repeated, even if updates are armed again in the middle of it.
 - At most one request waits to be sent. Every arming, the background, leaving Low Data and the end of the session cancel it.
 - Texts, exactly: "Low Data" and "Low Data applies in Standard mode." Each new string has a zh-Hans value, which a native speaker should check.
 - High Performance and plain VNC keep the qualities they offer today.
 - Adaptive and Full send the same messages as before this change.
 - `RemoteDesktopCore` changes by adding; every exhaustive `switch` in `Packages/`, `App/` and `Tools/` handles the new case.
 - Code, comments and tests follow `Docs/coding-guide.md`: timing constants live in `SessionTiming` with the measurement behind them, and tests poll with `until`, never sleep.
+- Every commit ends with the `Assisted-by` lines that "Attribution" in [CONTRIBUTING.md](../../../CONTRIBUTING.md) asks for: one for each AI model that worked on it, by its real name, and no `Co-authored-by`. The commands below show only the subject.
 
 ## Review Focus
 
 1. The app goes to the background in Low Data and comes back, even within 125 ms or with a broken picture arriving meanwhile: nothing is requested until the return, and the pace starts afresh then. (Task 3)
 2. The Mac's resolution changes, or the person picks another display: the new picture appears, still at Low Data's pace. (Task 3)
-3. A request is never answered, or its answer takes longer than 2 s on a slow connection: the picture goes on, and requests do not pile up. (Tasks 2 and 3)
+3. A request is never answered, or its answer takes longer than 2 s on a slow connection, even while the layout or the quality changes: the picture goes on, and requests do not pile up. (Tasks 2 and 3)
 4. The Mac sends updates nobody asked for, as it does to sharpen the picture: requests stay 125 ms apart. (Task 2)
 5. A computer saved with Low Data connects in High Performance, where nothing changes, or turns out to speak plain VNC, where it connects at Adaptive and the menu marks Adaptive. (Tasks 3 and 1)
 
@@ -118,7 +119,7 @@ Expected: the build fails with "type 'QualityPreset' has no member 'lowData'".
 Run, at the same time: `swift test --package-path Packages/MarionetteKit`, `swift test --package-path Packages/SwiftVNCClient`, `swift test --package-path Packages/RemoteDesktopCore`, `swift build --package-path Tools/marionettectl`
 Expected: every test passes, and the tool builds without a warning about a switch.
 
-- [ ] **Step 5: Commit**
+- [ ] **Step 5: Commit, with the `Assisted-by` lines**
 
 ```bash
 git add Packages Tools
@@ -140,7 +141,8 @@ git commit -m "Add Low Data to the qualities a computer can have"
 ```swift
 /// When the next update request goes, while the viewer asks for each one itself. Every arming starts a new one.
 struct UpdatePacer: Sendable {
-    init(interval: Duration, answerLimit: Duration)
+    /// `isReceiving` says whether an update has begun and not yet ended.
+    init(interval: Duration, answerLimit: Duration, isReceiving: Bool)
     /// When the next request goes: once one is due after an update, or to repeat one that nothing
     /// answers. `nil` while an update is arriving and none is due.
     private(set) var next: ContinuousClock.Instant?
@@ -162,7 +164,7 @@ struct UpdatePacer: Sendable {
     private let start = ContinuousClock.now
     private func at(_ milliseconds: Int) -> ContinuousClock.Instant { start + .milliseconds(milliseconds) }
     private func pacer() -> UpdatePacer {
-        var pacer = UpdatePacer(interval: .milliseconds(125), answerLimit: .seconds(2))
+        var pacer = UpdatePacer(interval: .milliseconds(125), answerLimit: .seconds(2), isReceiving: false)
         pacer.requestSent(at: at(0))
         return pacer
     }
@@ -213,6 +215,17 @@ struct UpdatePacer: Sendable {
         pacer.requestSent(at: at(9000))
         #expect(pacer.next == nil)
     }
+
+    /// A layout, a broken picture or a change of quality can come in the middle of an update.
+    @Test(arguments: [(20, 125), (10_000, 10_000)])
+    func aPacerStartedDuringAnUpdateWaitsForItsEnd(end: Int, next: Int) {
+        var pacer = UpdatePacer(interval: .milliseconds(125), answerLimit: .seconds(2), isReceiving: true)
+        pacer.requestSent(at: at(0))
+        #expect(pacer.next == nil)
+        pacer.updateEnded(at: at(end))
+        #expect(pacer.next == at(next))
+        #expect(!pacer.isRepeat)
+    }
 }
 ```
 
@@ -226,9 +239,9 @@ Expected: the build fails with "cannot find 'UpdatePacer' in scope".
 - [ ] **Step 4: Run them again**
 
 Run: `swift test --package-path Packages/AppleScreenSharing --filter "UpdatePacerTests|InputAndDragTests"`
-Expected: the five new tests pass, and those that step the pointer's clock still do.
+Expected: the six new tests pass, and those that step the pointer's clock still do.
 
-- [ ] **Step 5: Commit**
+- [ ] **Step 5: Commit, with the `Assisted-by` lines**
 
 ```bash
 git add Packages/AppleScreenSharing
@@ -248,8 +261,8 @@ git commit -m "Work out when Low Data's next update request may go"
 - Produces:
   - `ARDQuality.supportedPresets == [.adaptive, .full, .lowData]`
   - `ARDSessionCore.Shared.updateRequest: Task<Void, Never>?`, the one request that waits to be sent
-  - a line in `--trace` for each of Low Data's requests, which says whether it repeats one
-  - in the scripted Mac: `func sendLayout(width: Int, height: Int)`, after which its screen has that size; `func sendBrokenAdaptivePicture()`; `func sendHalfAnUpdate(x: Int, y: Int)`, the header of an update of two pointer positions and the first of them, and `func sendTheOtherHalf(x: Int, y: Int)`
+  - a line in `--trace` for each of Low Data's requests, which says whether it repeats one and whether an update is arriving
+  - in the scripted Mac: `func sendLayout(width: Int, height: Int)`, after which its screen has that size; `func sendBrokenAdaptivePicture()`; `func openUpdate()`, which begins an update and leaves it open, and `func closeUpdate()`, which ends it with a `lastRect` rectangle. While it is open, pointer positions, layouts and broken pictures go into it, and everything else the Mac sends, its answers included, waits for the end
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -257,12 +270,15 @@ All in `ScriptedMacTests.swift`, on the scripted Mac's 64 × 48 screen, with `re
 
 `updateClock` is a `SteppedTime`, so nothing is sent until the test moves the time. Each test compares the whole list of `messages`. Where nothing should have been sent, the list ends with a later message that must come, and a request that should not have gone shows up before it. Waiting for a bell would not prove that none was sent.
 
+The two tests that open an update need one check more. A request repeated during the update looks like the one that is due at its end, so the lists are the same with and without the fault. These tests therefore send a pointer position into the open update, after the arming where there is one. Once it has arrived, `updateRequest` must be `nil`: nothing waits to be sent.
+
 | Test | What happens | `messages` |
 |---|---|---|
 | `lowDataAsksForThePictureAndArmsOnePixel` | the first frame, which is 64 × 48; the first encodings are `Encoding.standardAdaptive` | `[pixel, whole]` |
 | `lowDataAsksAgainAfterEachUpdate` | 125 ms pass; a `repaint`; 125 ms pass | `[pixel, whole, next, next]` |
 | `anUnansweredRequestIsRepeatedAndALateAnswerBringsOneMore` | 125 ms pass; 2 s pass, twice; a `repaint`, which is the late answer; 125 ms pass; 2 s pass | `[pixel, whole]`, then one `next` for each of the five |
-| `anUpdateStillArrivingIsNotAskedForAgain` | 125 ms pass; `sendHalfAnUpdate`, and the pointer is where it says; 10 s pass; the other half; 2 s pass | `[pixel, whole, next, next, next]`: none during the 10 s |
+| `anUpdateStillArrivingIsNotAskedForAgain` | 125 ms pass; `openUpdate()`; nothing waits; 10 s pass; `closeUpdate()`; 2 s pass | `[pixel, whole, next, next, next]`: none during the 10 s |
+| `armingDuringAnUpdateWaitsForItsEnd`, for the same layout sent again, for `sendBrokenAdaptivePicture()`, for `setPreset(.lowData)` from Adaptive, and for the background and back | `openUpdate()`; Low Data is armed inside it, in that way; nothing waits; 10 s pass; `closeUpdate()`; 2 s pass; `suspend()` | `[pixel, whole]`, or `[whole, all]` from Adaptive; `[off]` for the background; then `[pixel, whole, next, next, off]` |
 | `armingAgainEndsTheWaitOfBefore`, for the background and back, for Adaptive and back, and for the same layout sent again | at 40 ms it leaves, at 100 ms Low Data is armed again, and its picture comes; at 125 ms a `repaint` has brought no request; at 225 ms one goes; `suspend()` | `[pixel, whole]`, then `[off]`, `[whole, all]` or nothing, then `[pixel, whole, next, off]` |
 | `lowDataAsksForNothingInTheBackground` | `suspend()`; a `repaint` and a pointer position the test waits for; 10 s pass; `resume()` | `[pixel, whole, off, pixel, whole]` |
 | `aPictureBrokenInTheBackgroundIsAskedForOnReturn` | `suspend()`; `sendBrokenAdaptivePicture()`, and the last encodings are `Encoding.standardFull`; 10 s pass; `resume()`, and its picture comes; 125 ms pass | `[pixel, whole, off, off, pixel, whole, next]` |
@@ -281,9 +297,10 @@ Expected: the build fails because `Shared` has no `updateRequest`. With that pro
 
 - [ ] **Step 3: Implement it in `ARDEngine`**
 
-- **`armUpdates(requestingWholePicture:)`** begins by cancelling `updateRequest` and dropping the pacer, whatever the quality. In Standard mode, in Low Data and in front, it then arms interval 0 for 1 × 1, requests as today, and starts a new `UpdatePacer` with that request. Adaptive, Full and High Performance keep today's order, the request first. High Performance has to be told apart here because a session keeps the computer's quality in that mode too. In the background, updates are turned off as today, and there is no pacer.
-- **`.updateBegan` and `.updateEnded`** tell the pacer, the latter after `publishDamage()`. Whenever `next` changes, `updateRequest` is cancelled and, unless the session has ended, replaced by a task that sleeps until `next` by `updateClock`. That one task serves both the paced request and the repeat.
-- **When the task wakes**, back on the engine, it sends nothing if it was cancelled, if the session is in the background, or if the pacer's `next` is `nil` or later than now. Otherwise it sends the incremental request for the current layout, notes it for `--trace` with `isRepeat`, and tells the pacer.
+- **`armUpdates(requestingWholePicture:)`** begins by cancelling `updateRequest` and dropping the pacer, whatever the quality. In Standard mode, in Low Data and in front, it then arms interval 0 for 1 × 1, requests as today, and starts a new `UpdatePacer` with that request, giving it `isReceivingUpdate`. Adaptive, Full and High Performance keep today's order, the request first. High Performance has to be told apart here because a session keeps the computer's quality in that mode too. In the background, updates are turned off as today, and there is no pacer.
+- **`isReceivingUpdate`**, a property of the engine, is set at every `.updateBegan` and cleared at every `.updateEnded`, in every quality and in the background too. It outlives the pacers. A layout and a broken picture are handled in the middle of an update, and a change of quality or a return can fall into one; a pacer that did not know would repeat its request after 2 s while the update is still arriving.
+- **`.updateBegan` and `.updateEnded`** also tell the pacer, the latter after `publishDamage()`. Whenever `next` changes, `updateRequest` is cancelled and, unless the session has ended, replaced by a task that sleeps until `next` by `updateClock`. That one task serves both the paced request and the repeat.
+- **When the task wakes**, back on the engine, it sends nothing if it was cancelled, if the session is in the background, or if the pacer's `next` is `nil` or later than now. Otherwise it sends the incremental request for the current layout, notes it for `--trace` with `isRepeat` and `isReceivingUpdate`, and tells the pacer.
 - **`finish(_:)`** cancels `updateRequest` and sets it to `nil` where it does the same for `pointerNudge`; every end of a session passes there.
 - **`setQuality(_:)`:** send the encodings (`standardAdaptive` for Low Data). To or from Low Data, call `armUpdates(requestingWholePicture: true)`; between Adaptive and Full, send what is sent today.
 - **`writeAdaptive(_:to:)`:** on a failure in Low Data, keep `quality`, send `Encoding.standardFull` and call `armUpdates(requestingWholePicture: true)`. In front that asks for the whole picture and starts the pace afresh. In the background it asks for nothing, and `resume()` asks for the whole picture as it always does. Adaptive's own recovery stays as it is: it sends its request in the background too, which this plan leaves alone.
@@ -293,7 +310,7 @@ Expected: the build fails because `Shared` has no `updateRequest`. With that pro
 Run: `swift test --package-path Packages/AppleScreenSharing`
 Expected: all pass, `updatesAreArmedForTheWholeScreenAndOffWhileSuspended` and `adaptiveQualityIsAskedForAndDecoded` unchanged.
 
-- [ ] **Step 5: Commit**
+- [ ] **Step 5: Commit, with the `Assisted-by` lines**
 
 ```bash
 git add Packages/AppleScreenSharing
@@ -349,7 +366,7 @@ Expected: every test passes on the iPhone and the iPad. The script needs the iOS
 
 Take screenshots of the editor with the footer and of the open Quality menu, on iPhone, iPad and iPhone Duo, in light and dark. Expected: "Low Data" and the footer are not cut off, and nothing moves when the footer appears apart from what is below it.
 
-- [ ] **Step 6: Commit**
+- [ ] **Step 6: Commit, with the `Assisted-by` lines**
 
 ```bash
 git add App Packages/MarionetteKit
@@ -417,7 +434,7 @@ Three runs each of Low Data and Adaptive, in turn. Write down for each: the byte
 - at least as many complete pictures a second as Adaptive
 - no wait for one longer than 2 s, unless Adaptive has one as long
 - settled within 4 s, unless Adaptive takes as long
-- no incremental request sooner than 125 ms after the one before it, and none repeated unless no update began for 2 s
+- no incremental request sooner than 125 ms after the one before it, and none repeated sooner than 2 s after it or while an update was arriving
 
 If any of this fails, stop and go back to the design with the figures. This step is required. If no Mac can be reached for it, Low Data is not finished.
 
@@ -437,7 +454,7 @@ In the protocol reference, each with the machine and macOS version it was seen o
 Run: `Scripts/test.sh`, then the `project-review` skill on the finished branch.
 Expected: every package passes, and what the review reports is resolved.
 
-- [ ] **Step 8: Commit**
+- [ ] **Step 8: Commit, with the `Assisted-by` lines**
 
 ```bash
 git add Packages/AppleScreenSharing Docs/protocol

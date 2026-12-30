@@ -119,7 +119,9 @@ next request, and still never more than one in 125 ms.
 
 **A request is repeated only when nothing comes.** If no update has begun 2 s after a request, it goes again.
 Once an update has begun, the app waits for its end, however long that takes: on a slow connection the first
-picture alone can take more than 2 s, and requests sent meanwhile could add to what is already late.
+picture alone can take more than 2 s, and requests sent meanwhile could add to what is already late. This also
+holds when updates are armed again in the middle of one, by a new layout, a picture that cannot be decoded, a
+change of quality or a return from the background.
 
 **At most one request waits to be sent.** Every arming starts the 125 ms afresh and cancels a request still
 waiting from before, and so do going to the background, leaving Low Data and the end of the session. Otherwise
@@ -138,7 +140,7 @@ and Full are otherwise untouched.
 | Case | What the app does |
 |---|---|
 | No update begins within 2 s of a request | Sends the request again. On a still screen this repeats every 2 s and costs next to nothing |
-| An update takes longer than 2 s to arrive | Waits for its end, then sends one request |
+| An update takes longer than 2 s to arrive | Waits for its end, then sends one request, even if updates were armed again meanwhile |
 | A new layout (another display, another resolution) | Asks for the whole new picture and arms the pixel again, since a layout ends the Mac's arming |
 | An Adaptive picture cannot be decoded | Goes on with exact pictures, as today, at Low Data's pace. In the background it changes to them without asking for one; the return does that |
 | The app goes to the background | Turns automatic updates off and sends no requests, whatever still arrives. On return it asks for the whole picture and arms the pixel |
