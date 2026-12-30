@@ -18,6 +18,7 @@ struct LibraryView: View {
     @State private var showsSettings = false
     @State private var showsSSHKeys = false
     @State private var showsSupport = false
+    @State private var scrollPosition = ScrollPosition()
     private let addComputerTip = AddComputerTip()
     private let supportTip = SupportTip()
     @Environment(\.openURL) private var openURL
@@ -31,6 +32,7 @@ struct LibraryView: View {
     private var support: SupportPrompts { environment.support }
 
     private var isSearching: Bool { library.discoveryState == .searching }
+    private var isDenied: Bool { library.discoveryState == .denied }
     /// Nothing is saved and nothing found: the library offers the two ways to get a computer.
     private var showsEmptyState: Bool { library.isEmpty && library.discovered.isEmpty }
 
@@ -98,7 +100,6 @@ struct LibraryView: View {
             requestReview()
             support.reviewRequested()
         }
-        .onChange(of: scenePhase, initial: true) { _, phase in library.appIsInFront(phase == .active) }
         .onChange(of: sessions.presented == nil, initial: true) { _, showsLibrary in
             CommandTargets.shared.library = showsLibrary ? LibraryActions(
                 newComputer: addComputer,
@@ -116,7 +117,8 @@ struct LibraryView: View {
     private var content: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                if support.isDonationDue {
+                // Not above a denial, which has to be on screen: the library scrolls up to it.
+                if support.isDonationDue, !isDenied {
                     TipView(supportTip) { action in
                         switch action.id {
                         case SupportTip.open: showSupport()
@@ -131,6 +133,7 @@ struct LibraryView: View {
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("support-tip")
                 }
+                if isDenied, !showsEmptyState { localNetworkDenied }
                 if !library.isEmpty {
                     cardGrid {
                         ForEach(library.items) { item in
@@ -156,7 +159,6 @@ struct LibraryView: View {
                     }
                 }
                 if showsEmptyState { emptyState }
-                if library.discoveryState == .denied { localNetworkDenied }
                 if !library.discovered.isEmpty || (isSearching && !showsEmptyState) {
                     discoveryHeader
                     cardGrid {
@@ -179,6 +181,8 @@ struct LibraryView: View {
             .padding(.vertical, 8)
         }
         .refreshable { await library.refreshDiscovery() }
+        .scrollPosition($scrollPosition)
+        .onChange(of: isDenied) { if isDenied { scrollPosition.scrollTo(edge: .top) } }
     }
 
     /// Two columns on a phone; larger cards where there is room for them. At the largest text sizes
@@ -196,24 +200,28 @@ struct LibraryView: View {
 
     private var emptyState: some View {
         ContentUnavailableView {
-            Label(library.discoveryState == .searched ? "No Computers Found" : "No Computers", systemImage: "desktopcomputer")
+            if isDenied {
+                Label("Local Network Access Is Off", systemImage: "network.slash")
+            } else {
+                Label(library.discoveryState == .searched ? "No Computers Found" : "No Computers", systemImage: "desktopcomputer")
+            }
+        } description: {
+            if isDenied { Text("Marionette needs it to find computers near you.") }
         } actions: {
             VStack(spacing: 12) {
-                Button { library.startDiscovery() } label: {
-                    Label { Text("Search This Network") } icon: {
-                        // In the symbol's place and no larger, so that the button keeps its size.
-                        if isSearching {
-                            Image(systemName: "magnifyingglass").hidden()
-                                .overlay { ProgressView().controlSize(.small).tint(.secondary) }
-                        } else {
-                            Image(systemName: "magnifyingglass")
+                Group {
+                    // Searching is of no use until access is on, and starts by itself on the way back.
+                    if isDenied {
+                        Button(action: openSettings) {
+                            Label("Open Settings", systemImage: "gear")
+                                .frame(maxWidth: .infinity)
                         }
+                        .accessibilityIdentifier("open-settings")
+                    } else {
+                        searchButton
                     }
-                    .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent).tint(.prominentFill)
-                .disabled(isSearching)
-                .accessibilityIdentifier("search-network")
                 Button(action: addComputer) {
                     Label("Add Manually", systemImage: "plus")
                         .frame(maxWidth: .infinity)
@@ -222,12 +230,32 @@ struct LibraryView: View {
                 .accessibilityIdentifier("add-manually")
             }
             .controlSize(.large)
+            // The ends of a capsule are as round as it is tall, and cut into a title of several lines.
+            .buttonBorderShape(dynamicTypeSize.isAccessibilitySize ? .roundedRectangle : .automatic)
             // Both as wide as the longer title.
             .fixedSize(horizontal: !dynamicTypeSize.isAccessibilitySize, vertical: false)
             Button("How to Turn On Screen Sharing") { BarButtonTipPresenter.dismissShown { helpTopic = .enableScreenSharing } }
         }
         .frame(maxWidth: .infinity)
         .padding(.top, 40)
+    }
+
+    private var searchButton: some View {
+        Button { library.startDiscovery() } label: {
+            Label { Text("Search This Network") } icon: {
+                // In the symbol's place and no larger, so that the button keeps its size.
+                if isSearching {
+                    Image(systemName: "magnifyingglass").hidden()
+                        .overlay { ProgressView().controlSize(.small).tint(.secondary) }
+                } else {
+                    Image(systemName: "magnifyingglass")
+                }
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .disabled(isSearching)
+        .accessibilityValue(isSearching ? Text("Searching…") : Text(verbatim: ""))
+        .accessibilityIdentifier("search-network")
     }
 
     /// Across the whole width, not in a card's cell: it is about the list, not one computer.
@@ -239,10 +267,9 @@ struct LibraryView: View {
             Text("Marionette needs it to find computers near you.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
-            Button("Open Settings") {
-                if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
-            }
-            .buttonStyle(.bordered)
+            Button("Open Settings", action: openSettings)
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("open-settings")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding()
@@ -256,7 +283,7 @@ struct LibraryView: View {
             Text("On This Network")
                 .font(.title3.bold())
                 .accessibilityAddTraits(.isHeader)
-            if isSearching { ProgressView() }
+            if isSearching { ProgressView().accessibilityLabel("Searching…") }
         }
         .padding(.top, library.isEmpty ? 0 : 8)
     }
@@ -293,6 +320,10 @@ struct LibraryView: View {
         BarButtonTipPresenter.dismissShown { editor = library.editorForNewComputer() }
     }
 
+    private func openSettings() {
+        if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+    }
+
     private func showSupport() {
         BarButtonTipPresenter.dismissShown { showsSupport = true }
     }
@@ -301,6 +332,17 @@ struct LibraryView: View {
         BarButtonTipPresenter.dismissShown {
             sessions.open(configuration)
             library.activeComputerIDs = sessions.activeComputerIDs
+        }
+    }
+}
+
+extension LibraryModel.SearchOutcome {
+    /// Says it in the words that the library shows.
+    var announcement: String {
+        switch self {
+        case .found(0): String(localized: "No Computers Found")
+        case .found(let count): String(localized: "\(count) Computers Found")
+        case .denied: String(localized: "Local Network Access Is Off")
         }
     }
 }

@@ -303,6 +303,7 @@ private final class SteppedClock: AppClock {
     private let firstAnswersTime = Duration.seconds(1.5)
     private let searchTime = Duration.seconds(10)
     private let retryTime = Duration.seconds(2)
+    private let questionTime = Duration.seconds(1)
 
     @Test func aSearchLeavesTheNetworkAloneAfterAWhileAndKeepsWhatItFound() async throws {
         let browser = ScriptedBrowser(addresses: addresses)
@@ -417,31 +418,38 @@ private final class SteppedClock: AppClock {
     }
 
     /// A Mac that is slow to answer is only found late in the 10 s.
+    @MainActor
     @Test func aSearchLeftAfterItsFirstAnswersStartsOverOnReturnToo() async throws {
         let browser = ScriptedBrowser(addresses: addresses)
-        let library = try await quickLibrary(browser)
-        await library.startDiscovery()
-        try await waitUntil { browser.browsedTypes.count == 1 && library.discoveryState == .searched }
-        await library.appIsInFront(false)
-        await eventually { browser.isStopped }
-        await library.appIsInFront(true)
-        await eventually { browser.browsedTypes.count == 2 }
-        await library.stopDiscovery()
+        let clock = SteppedClock()
+        let library = try library(browser, clock: clock)
+        defer { library.stopDiscovery() }
+        library.startDiscovery()
+        try await waitUntil { browser.browsedTypes.count == 1 }
+        try await clock.pass(firstAnswersTime)
+        try await waitUntil { library.discoveryState == .searched }
+        library.appIsInFront(false)
+        library.appIsInFront(true)
+        try await waitUntil { browser.browsedTypes.count == 2 }
     }
 
     /// The provider reports an empty network when browsing fails.
+    @MainActor
     @Test func aSearchKeepsWhatItFoundWhenBrowsingFails() async throws {
         let browser = ScriptedBrowser(addresses: addresses)
-        let library = try await quickLibrary(browser)
-        await library.startDiscovery()
-        await eventually { browser.browsedTypes.count == 1 }
+        let clock = SteppedClock()
+        let library = try library(browser, clock: clock)
+        defer { library.stopDiscovery() }
+        library.startDiscovery()
+        try await waitUntil { browser.browsedTypes.count == 1 }
         browser.advertise("Studio Mac")
+        try await clock.pass(firstAnswersTime)
         try await waitUntil { library.discoveryState == .searched && library.discovered.count == 1 }
         browser.send(.failed("the network went away"))
-        await eventually { browser.browsedTypes.count == 2 }
+        try await clock.pass(retryTime)
+        try await waitUntil { browser.browsedTypes.count == 2 }
         browser.advertise("Build Server")
         try await waitUntil { library.discovered.map(\.host) == ["build.local", "Studio-Mac.local"] }
-        await library.stopDiscovery()
     }
 
     @MainActor
@@ -611,6 +619,7 @@ private final class SteppedClock: AppClock {
         library.startDiscovery()
         try await waitUntil { browser.browsedTypes.count == 1 }
         browser.send(.permissionDenied)
+        try await clock.pass(questionTime)
         try await waitUntil { library.discoveryState == .denied }
         library.startDiscovery()
         try await waitUntil { browser.browsedTypes.count == 2 }
@@ -619,6 +628,260 @@ private final class SteppedClock: AppClock {
         try await clock.pass(firstAnswersTime)
         try await waitUntil { library.discoveryState == .searched }
         #expect(library.discovered.map(\.host) == ["Studio-Mac.local"])
+    }
+
+    /// iOS may refuse the search that makes it ask, before its question is on screen or after.
+    @MainActor
+    @Test(arguments: [false, true]) func allowingAccessAfterAnEarlyDenialFindsComputers(leavesFirst: Bool) async throws {
+        let browser = ScriptedBrowser(addresses: addresses)
+        let clock = SteppedClock()
+        let library = try library(browser, clock: clock)
+        defer { library.stopDiscovery() }
+        var outcomes: [LibraryModel.SearchOutcome] = []
+        library.onOutcome = { outcomes.append($0) }
+        library.appIsInFront(true)
+        library.startDiscovery()
+        try await waitUntil { browser.browsedTypes.count == 1 }
+        try await waitUntil { clock.isWaiting(for: firstAnswersTime) }
+        if leavesFirst { library.appIsInFront(false) }
+        browser.send(.permissionDenied)
+        try await waitUntil { !clock.isWaiting(for: firstAnswersTime) }
+        if !leavesFirst {
+            library.appIsInFront(false)
+            try await clock.pass(questionTime)
+        }
+        // The question stays up for as long as the person likes.
+        for _ in 0..<50 {
+            await Task.yield()
+            #expect(library.discoveryState == .searching)
+        }
+        library.appIsInFront(true)
+        try await waitUntil { browser.browsedTypes.count == 2 }
+        #expect(library.discoveryState == .searching)
+        browser.advertise("Studio Mac")
+        try await waitUntil { library.discovered.count == 1 }
+        try await clock.pass(firstAnswersTime)
+        try await waitUntil { library.discoveryState == .searched }
+        #expect(outcomes == [.found(1)])
+    }
+
+    @MainActor
+    @Test func eachReturnTriesOnceMoreWhileAccessIsOff() async throws {
+        let browser = ScriptedBrowser(addresses: addresses)
+        let clock = SteppedClock()
+        let library = try library(browser, clock: clock)
+        defer { library.stopDiscovery() }
+        var outcomes: [LibraryModel.SearchOutcome] = []
+        library.onOutcome = { outcomes.append($0) }
+        library.appIsInFront(true)
+        library.startDiscovery()
+        for count in 1...4 {
+            try await waitUntil { browser.browsedTypes.count == count }
+            // The second try has no answer yet when the app leaves again.
+            if count != 2 {
+                browser.send(.permissionDenied)
+                try await clock.pass(questionTime)
+            }
+            try await waitUntil { library.discoveryState == .denied }
+            library.appIsInFront(false)
+            #expect(browser.browsedTypes.count == count, "only a return tries again")
+            library.appIsInFront(true)
+            #expect(library.discoveryState == .denied, "the library stays as it is until there is something else to say")
+        }
+        #expect(outcomes == [.denied])
+        try await waitUntil { browser.browsedTypes.count == 5 }
+        // Access is on now, and a computer shows that before the first answers have had their time.
+        browser.advertise("Studio Mac")
+        try await waitUntil { library.discovered.count == 1 }
+        #expect(library.discoveryState == .searching)
+        try await clock.pass(firstAnswersTime)
+        try await waitUntil { library.discoveryState == .searched }
+        #expect(outcomes == [.denied, .found(1)])
+    }
+
+    @MainActor
+    @Test func aDenialJustBeforeASearchEndsStillCounts() async throws {
+        let browser = ScriptedBrowser(addresses: addresses)
+        let clock = SteppedClock()
+        let library = try library(browser, clock: clock)
+        defer { library.stopDiscovery() }
+        library.startDiscovery()
+        try await clock.pass(firstAnswersTime)
+        try await waitUntil { library.discoveryState == .searched && clock.isWaiting(for: searchTime) }
+        browser.send(.permissionDenied)
+        try await waitUntil { clock.isWaiting(for: questionTime) && !clock.isWaiting(for: searchTime) }
+        try await clock.pass(questionTime)
+        try await waitUntil { library.discoveryState == .denied }
+    }
+
+    /// A continuous search, which does not start over on return once its first answers are in, is refused
+    /// while the app is away, or just before it leaves for a moment.
+    @MainActor
+    @Test(arguments: [false, true]) func aDenialCountsOnlyWhileTheAppStaysInFront(leavesFirst: Bool) async throws {
+        let browser = ScriptedBrowser(addresses: addresses)
+        let clock = SteppedClock()
+        let library = try library(browser, clock: clock)
+        defer { library.stopDiscovery() }
+        var outcomes: [LibraryModel.SearchOutcome] = []
+        library.onOutcome = { outcomes.append($0) }
+        library.searchesContinuously = true
+        library.appIsInFront(true)
+        library.startDiscovery()
+        try await clock.pass(firstAnswersTime)
+        try await waitUntil { library.discoveryState == .searched }
+        let count = browser.browsedTypes.count
+        if leavesFirst { library.appIsInFront(false) }
+        browser.send(.permissionDenied)
+        try await waitUntil { library.discoveryState == .searching }
+        if !leavesFirst { library.appIsInFront(false) }
+        library.appIsInFront(true)
+        try await waitUntil { browser.browsedTypes.count == count + 1 }
+        #expect(library.discoveryState == .searching)
+        browser.send(.permissionDenied)
+        try await clock.pass(questionTime)
+        try await waitUntil { library.discoveryState == .denied }
+        #expect(outcomes == [.found(0), .denied])
+    }
+
+    @MainActor
+    @Test func theFirstComputerToAnswerIsReportedAlsoWhileTheAppIsAway() async throws {
+        let browser = ScriptedBrowser(addresses: addresses)
+        let clock = SteppedClock()
+        let library = try library(browser, clock: clock)
+        defer { library.stopDiscovery() }
+        var outcomes: [LibraryModel.SearchOutcome] = []
+        library.onOutcome = { outcomes.append($0) }
+        library.searchesContinuously = true
+        library.appIsInFront(true)
+        library.startDiscovery()
+        try await clock.pass(firstAnswersTime)
+        try await waitUntil { library.discoveryState == .searched }
+        library.appIsInFront(false)
+        browser.advertise("Studio Mac")
+        try await waitUntil { library.discovered.count == 1 }
+        #expect(outcomes == [.found(0), .found(1)], "this search does not start over on return")
+    }
+
+    @MainActor
+    @Test func everySearchThePersonStartsHasItsOwnOutcome() async throws {
+        let browser = ScriptedBrowser(addresses: addresses)
+        let clock = SteppedClock()
+        let library = try library(browser, clock: clock)
+        defer { library.stopDiscovery() }
+        var outcomes: [LibraryModel.SearchOutcome] = []
+        library.onOutcome = { outcomes.append($0) }
+        for count in 1...2 {
+            library.startDiscovery()
+            try await waitUntil { browser.browsedTypes.count == count }
+            #expect(library.discoveryState == .searching, "after a denial too, the person sees that something happens")
+            browser.send(.permissionDenied)
+            try await clock.pass(questionTime)
+            try await waitUntil { library.discoveryState == .denied }
+        }
+        #expect(outcomes == [.denied, .denied])
+        library.startDiscovery()
+        try await waitUntil { browser.browsedTypes.count == 3 }
+        try await clock.pass(firstAnswersTime)
+        try await waitUntil { library.discoveryState == .searched }
+        #expect(outcomes == [.denied, .denied, .found(0)])
+        // The first computer after that is news. Those that follow it are not.
+        browser.advertise("Studio Mac")
+        try await waitUntil { library.discovered.count == 1 }
+        browser.advertise("Studio Mac", "Build Server")
+        try await waitUntil { library.discovered.count == 2 }
+        #expect(outcomes == [.denied, .denied, .found(0), .found(1)])
+    }
+
+    /// The Local Network question can stay up for longer than the first answers get.
+    @MainActor
+    @Test func aSearchThatIsToStartOverHasNoOutcomeYet() async throws {
+        let browser = ScriptedBrowser(addresses: addresses)
+        let clock = SteppedClock()
+        let library = try library(browser, clock: clock)
+        defer { library.stopDiscovery() }
+        var outcomes: [LibraryModel.SearchOutcome] = []
+        library.onOutcome = { outcomes.append($0) }
+        library.appIsInFront(true)
+        library.startDiscovery()
+        try await waitUntil { browser.browsedTypes.count == 1 }
+        library.appIsInFront(false)
+        try await clock.pass(firstAnswersTime)
+        try await waitUntil { library.discoveryState == .searched }
+        browser.advertise("Studio Mac")
+        try await waitUntil { library.discovered.count == 1 }
+        #expect(outcomes.isEmpty)
+        library.appIsInFront(true)
+        try await waitUntil { browser.browsedTypes.count == 2 }
+        browser.advertise("Studio Mac")
+        browser.advertise("Studio Mac", "Build Server")
+        try await waitUntil { library.discovered.count == 2 }
+        #expect(outcomes.isEmpty)
+        try await clock.pass(firstAnswersTime)
+        try await waitUntil { library.discoveryState == .searched }
+        #expect(outcomes == [.found(2)])
+    }
+
+    @MainActor
+    @Test func aSearchNobodyAskedForHasNoOutcome() async throws {
+        let suite = "BonjourTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: "library.searchesAtLaunch")
+        let browser = ScriptedBrowser(addresses: addresses)
+        let clock = SteppedClock()
+        let library = try library(browser, clock: clock, defaults: defaults)
+        defer { library.stopDiscovery() }
+        var outcomes: [LibraryModel.SearchOutcome] = []
+        library.onOutcome = { outcomes.append($0) }
+        // At launch, then for turning Search Continuously on.
+        library.appIsInFront(true)
+        try await clock.pass(firstAnswersTime)
+        try await waitUntil { library.discoveryState == .searched }
+        try await clock.pass(searchTime)
+        try await waitUntil { browser.isStopped }
+        library.searchesContinuously = true
+        try await waitUntil { browser.browsedTypes.count == 2 }
+        browser.advertise("Studio Mac")
+        try await clock.pass(firstAnswersTime)
+        try await waitUntil { library.discoveryState == .searched && library.discovered.count == 1 }
+        #expect(outcomes.isEmpty)
+        // Refresh is the person's, and only its first answers count.
+        library.startDiscovery()
+        try await waitUntil { browser.browsedTypes.count == 3 }
+        browser.advertise("Studio Mac", "Build Server")
+        try await waitUntil { library.discovered.count == 2 }
+        try await clock.pass(firstAnswersTime)
+        try await waitUntil { library.discoveryState == .searched }
+        browser.advertise()
+        try await waitUntil { library.discovered.isEmpty }
+        browser.advertise("Studio Mac")
+        try await waitUntil { library.discovered.count == 1 }
+        #expect(outcomes == [.found(2)])
+    }
+
+    /// Turned off while a search is being tried again after a denial, which still shows.
+    @MainActor
+    @Test func turningContinuousSearchOffDuringATryAfterADenialLetsItFinish() async throws {
+        let browser = ScriptedBrowser(addresses: addresses)
+        let clock = SteppedClock()
+        let library = try library(browser, clock: clock)
+        defer { library.stopDiscovery() }
+        library.appIsInFront(true)
+        library.searchesContinuously = true
+        try await waitUntil { browser.browsedTypes.count == 1 }
+        browser.send(.permissionDenied)
+        try await clock.pass(questionTime)
+        try await waitUntil { library.discoveryState == .denied }
+        library.appIsInFront(false)
+        library.appIsInFront(true)
+        try await waitUntil { browser.browsedTypes.count == 2 }
+        library.searchesContinuously = false
+        browser.advertise("Studio Mac")
+        try await waitUntil { library.discovered.count == 1 }
+        try await clock.pass(firstAnswersTime)
+        try await clock.pass(searchTime)
+        try await waitUntil { library.discoveryState == .searched }
+        #expect(library.discovered.count == 1)
     }
 
     @MainActor

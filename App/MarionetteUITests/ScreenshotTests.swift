@@ -510,6 +510,10 @@ final class ScreenshotTests: XCTestCase {
             app.refreshLibrary()
             app.staticTexts["Local Network Access Is Off"].waitToExist()
         }
+        capture("34b-library-first-search-denied", scenario: "first-launch-denied") { app in
+            app.buttons["search-network"].waitToExist().tap()
+            app.staticTexts["Local Network Access Is Off"].waitToExist()
+        }
     }
 
     @MainActor

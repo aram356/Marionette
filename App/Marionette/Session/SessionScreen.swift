@@ -114,7 +114,7 @@ struct SessionScreen: View {
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
             // The session stays open behind the library: nothing may stay pressed meanwhile. (App
-            // lifecycle events reach every session from `SessionLifecycle`.)
+            // lifecycle events reach every session from `AppLifecycle`.)
             session.releaseAllInput()
             session.captureThumbnail()
             ExternalDisplayController.shared.sessionDisappeared(session)

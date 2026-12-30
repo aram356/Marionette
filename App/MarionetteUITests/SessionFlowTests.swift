@@ -300,6 +300,42 @@ final class SessionFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["refresh"].firstMatch.isEnabled)
     }
 
+    /// At the largest text size the whole empty library is taller than a phone's screen.
+    @MainActor
+    func testADeniedSearchSaysSoWhereItWasStarted() {
+        let app = XCUIApplication.marionette(
+            scenario: "first-launch-denied", extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        )
+        app.buttons["search-network"].waitToExist().tap()
+        let title = app.staticTexts["Local Network Access Is Off"].waitToExist()
+        XCTAssertLessThan(title.frame.maxY, app.windows.firstMatch.frame.maxY)
+        app.buttons["open-settings"].waitToExist()
+        XCTAssertFalse(app.buttons["search-network"].exists)
+        app.buttons["add-manually"].waitToExist()
+    }
+
+    /// The denial stands above the computers, which can be scrolled down by then. The tip that asks for
+    /// a donation, at the very top, makes way for it.
+    @MainActor
+    func testADeniedSearchScrollsToWhereItSaysSo() {
+        let app = XCUIApplication.marionette(
+            scenario: "local-network-denied",
+            extra: ["-MarionetteSessionCount", "10", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        )
+        app.element("support-tip").waitToExist()
+        let title = app.staticTexts["Local Network Access Is Off"]
+        let window = app.windows.firstMatch.frame
+        for search in ["first", "second"] {
+            app.swipeUp()
+            app.swipeUp()
+            // A large iPad shows the whole library without scrolling.
+            if UIDevice.current.userInterfaceIdiom == .phone { XCTAssertFalse(title.exists && title.isHittable) }
+            app.buttons["refresh"].firstMatch.tap()
+            XCTAssertTrue(title.wait(for: \.isHittable, toEqual: true, timeout: 10), "after the \(search) search")
+            XCTAssertTrue(window.contains(title.frame), "\(title.frame) is not all within \(window)")
+        }
+    }
+
     /// The first time the folded toolbar's handle fades, a tip says how to get it back; a tap on the
     /// display does so, and the tip is not shown again.
     @MainActor

@@ -52,6 +52,40 @@
         }
       }
     },
+    "%lld Computers Found" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Computer Found"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Computers Found"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "找到 %lld 台电脑"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld Items" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2688,6 +2722,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "搜索此网络"
+          }
+        }
+      }
+    },
+    "Searching…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在搜索…"
           }
         }
       }

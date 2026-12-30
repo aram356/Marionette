@@ -33,7 +33,7 @@ struct MarionetteApp: App {
 final class Bootstrap {
     private(set) var environment: AppEnvironment?
     private var isStarted = false
-    private var lifecycle: SessionLifecycle?
+    private var lifecycle: AppLifecycle?
     private var donations: Task<Void, Never>?
 
     func start() async {
@@ -50,7 +50,7 @@ final class Bootstrap {
         if !environment.options.allowsSupportPrompts { Tips.hideAllTipsForTesting() }
         try? Tips.configure([.displayFrequency(.immediate)])
         ExternalDisplayController.shared.preferredModeOverride = environment.options.externalDisplayMode
-        lifecycle = SessionLifecycle(sessions: environment.sessions)
+        lifecycle = AppLifecycle(sessions: environment.sessions, library: environment.library)
         donations = Donations.watch { environment.support.setDonated($0) }
         self.environment = environment
         if environment.options.autoConnect {
@@ -59,15 +59,17 @@ final class Bootstrap {
     }
 }
 
-/// Forwards app lifecycle notifications to the open sessions and holds a background grace period
-/// for them.
+/// Forwards app lifecycle notifications to the open sessions and to the library's search, holds a
+/// background grace period for the sessions, and announces what a search came to. All of it is about
+/// the app: a view, and the scene phase it reads, is about one of the app's windows.
 ///
 /// Handled synchronously on the posting thread: drawing has to stop before the system suspends
 /// anything (see ``SessionModel/sceneDidResignActive()``), which SwiftUI's scene phase, delivered
 /// on a later update, cannot promise.
 @MainActor
-private final class SessionLifecycle {
+private final class AppLifecycle {
     private let sessions: SessionStore
+    private let library: LibraryModel
     private var observers: [any NSObjectProtocol] = []
     private var backgroundTask = UIBackgroundTaskIdentifier.invalid
     private var graceTimer: Task<Void, Never>?
@@ -75,14 +77,21 @@ private final class SessionLifecycle {
     private static let gracePeriod = 25.0
     private static let goodbyeTime = 5.0
 
-    init(sessions: SessionStore) {
+    init(sessions: SessionStore, library: LibraryModel) {
         self.sessions = sessions
+        self.library = library
         let center = NotificationCenter.default
-        let handlers: [(Notification.Name, @MainActor (SessionLifecycle) -> Void)] = [
-            (UIApplication.willResignActiveNotification, { $0.sessions.applicationWillResignActive() }),
+        let handlers: [(Notification.Name, @MainActor (AppLifecycle) -> Void)] = [
+            (UIApplication.willResignActiveNotification, {
+                $0.sessions.applicationWillResignActive()
+                $0.library.appIsInFront(false)
+            }),
             (UIApplication.didEnterBackgroundNotification, { $0.didEnterBackground() }),
             (UIApplication.willEnterForegroundNotification, { $0.willEnterForeground() }),
-            (UIApplication.didBecomeActiveNotification, { $0.sessions.applicationDidBecomeActive() }),
+            (UIApplication.didBecomeActiveNotification, {
+                $0.sessions.applicationDidBecomeActive()
+                $0.library.appIsInFront(true)
+            }),
         ]
         for (name, handler) in handlers {
             observers.append(center.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
@@ -92,6 +101,16 @@ private final class SessionLifecycle {
                 }
             })
         }
+        library.onOutcome = { [sessions] outcome in
+            // Over a session it would be about something that is not on screen.
+            guard sessions.presented == nil else { return }
+            // The button that VoiceOver was on may have gone, and what it reads next would cut this off.
+            var announcement = AttributedString(outcome.announcement)
+            announcement.accessibilitySpeechAnnouncementPriority = .high
+            AccessibilityNotification.Announcement(announcement).post()
+        }
+        // The app may have become active while its environment was being made.
+        if UIApplication.shared.applicationState == .active { library.appIsInFront(true) }
     }
 
     /// Keeps the sessions connected (suspended) for a grace period, then ends them cleanly; they

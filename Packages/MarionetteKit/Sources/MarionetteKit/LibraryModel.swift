@@ -21,6 +21,14 @@ public final class LibraryModel {
         case denied
     }
 
+    /// What a search that the person asked for has come to, for telling those who cannot see it.
+    public enum SearchOutcome: Sendable, Hashable {
+        /// So many computers are on the network, saved ones included.
+        case found(Int)
+        /// The app is not allowed to use the local network.
+        case denied
+    }
+
     /// A saved computer as the grid shows it.
     public struct Item: Identifiable, Sendable, Hashable {
         public var record: ComputerRecord
@@ -35,6 +43,10 @@ public final class LibraryModel {
 
     public private(set) var records: [ComputerRecord] = []
     public private(set) var discoveryState: DiscoveryState = .idle
+    /// Called with the outcome of a search that the person asked for, once its first answers have had
+    /// their time, and again if the first computer of all turns up later. Not for each one that comes
+    /// or goes, and not for a search that a setting started.
+    @ObservationIgnored public var onOutcome: ((SearchOutcome) -> Void)?
     /// A search is made when the app is launched, once it is in front. Kept between launches, and
     /// first applies to the next one. ``searchesContinuously`` includes it.
     public var searchesAtLaunch: Bool {
@@ -50,9 +62,9 @@ public final class LibraryModel {
             defaults?.set(searchesContinuously, forKey: Self.searchesContinuouslyKey)
             if !searchesContinuously {
                 // One whose first answers are still on their way gets the time of any other search.
-                if discoveryState == .searching { limitSearch() } else { endSearch() }
+                if awaitsFirstAnswers { limitSearch() } else { endSearch() }
             } else if discoveryTask == nil {
-                startDiscovery()
+                search(isAskedFor: false)
             } else {
                 searchLimitTask?.cancel()
                 // The provider reports only changes, so nothing else would take away who has left.
@@ -67,6 +79,8 @@ public final class LibraryModel {
     /// How long a search that is not continuous lasts. ``BonjourDiscoveryProvider`` gives a machine
     /// 5 s to say where it is and asks again 2 s later; this leaves time for the second answer.
     private static let searchTime = Duration.seconds(10)
+    /// How long a denial waits for the system's question to come up, which takes the app out of front.
+    private static let questionTime = Duration.seconds(1)
 
     /// What the library shows as on the network.
     private var found: [DiscoveredComputer] = []
@@ -92,8 +106,17 @@ public final class LibraryModel {
     private var searchLimitTask: Task<Void, Never>?
     /// The app has been in front since it was launched.
     @ObservationIgnored private var hasBeenInFront = false
+    /// The app has stopped being in front, and has not come back.
+    @ObservationIgnored private var isAway = false
     /// The app stopped being in front during a search.
     @ObservationIgnored private var wasInterrupted = false
+    /// The person started the search that runs, or ran last. It stays theirs when it starts over.
+    @ObservationIgnored private var isAskedFor = false
+    /// What ``onOutcome`` was last called with for that search.
+    @ObservationIgnored private var outcome: SearchOutcome?
+    /// A search runs whose first answers are still on their way. One that is tried again after a
+    /// denial leaves ``discoveryState`` at that.
+    private var awaitsFirstAnswers: Bool { discoveryTask != nil && discoveryState != .searched }
     /// Identifiers of computers with an open session; supplied by the session store.
     public var activeComputerIDs: Set<UUID> = []
 
@@ -204,12 +227,25 @@ public final class LibraryModel {
         return found.filter { !savedHosts.contains($0.host.lowercased()) }
     }
 
-    /// Looks for machines from scratch. Only something the person does, or has turned on, may call
-    /// this: the first search makes the system ask for Local Network access. What an earlier search
-    /// found stays until the first answers have had their time, so the cards do not blink.
+    /// Looks for machines from scratch, because the person asks for it: the first search makes the
+    /// system ask for Local Network access. What an earlier search found stays until the first
+    /// answers have had their time, so the cards do not blink.
     public func startDiscovery() {
-        cancelDiscovery()
+        search(isAskedFor: true)
+    }
+
+    private func search(isAskedFor: Bool) {
+        self.isAskedFor = isAskedFor
+        outcome = nil
+        // After a denial too: the person sees that something happens.
         discoveryState = .searching
+        browse()
+    }
+
+    /// A denial stays on screen until there is something else to show: most often there is not.
+    private func browse() {
+        cancelDiscovery()
+        if discoveryState != .denied { discoveryState = .searching }
         discoveryTask = Task { [weak self, discovery, clock] in
             while !Task.isCancelled {
                 for await event in discovery.browse() {
@@ -218,8 +254,16 @@ public final class LibraryModel {
                     case .results(let computers):
                         self.show(computers)
                     case .permissionDenied:
+                        // The search that makes the system ask may be refused before the person has
+                        // answered. It starts over once they have, so until then its outcome is open.
+                        self.firstAnswersTask?.cancel()
+                        self.searchLimitTask?.cancel()
+                        if self.discoveryState == .searched { self.discoveryState = .searching }
+                        if self.isAway { self.wasInterrupted = true } else { try? await clock.sleep(for: Self.questionTime) }
+                        guard !Task.isCancelled, !self.wasInterrupted else { return }
                         self.stopDiscovery()
                         self.discoveryState = .denied
+                        self.report(.denied)
                         return
                     }
                 }
@@ -234,6 +278,7 @@ public final class LibraryModel {
             guard let self, !Task.isCancelled else { return }
             self.discoveryState = .searched
             self.found = self.result
+            self.report(.found(self.found.count))
         }
         if !searchesContinuously { limitSearch() }
     }
@@ -256,15 +301,24 @@ public final class LibraryModel {
     /// ``searchesAtLaunch`` or ``searchesContinuously`` starts. A search cut short by leaving the app
     /// starts over on return. The system's Local Network question, which can stay up for longer than
     /// a search lasts, takes the app out of front as well.
+    ///
+    /// So does one that was denied, since access can be allowed in Settings. While it is not, the
+    /// system refuses again without asking.
     public func appIsInFront(_ isInFront: Bool) {
+        isAway = !isInFront
         guard isInFront else {
-            if discoveryState == .searching || (discoveryTask != nil && !searchesContinuously) { wasInterrupted = true }
+            if awaitsFirstAnswers || (discoveryTask != nil && !searchesContinuously) { wasInterrupted = true }
             return
         }
-        let isDue = wasInterrupted || (!hasBeenInFront && (searchesAtLaunch || searchesContinuously))
+        let isFirst = !hasBeenInFront
         hasBeenInFront = true
+        let startsOver = wasInterrupted || discoveryState == .denied
         wasInterrupted = false
-        if isDue, discoveryState != .denied { startDiscovery() }
+        if startsOver {
+            browse()
+        } else if isFirst, searchesAtLaunch || searchesContinuously {
+            search(isAskedFor: false)
+        }
     }
 
     /// Looks again (pull to refresh), and returns once the first answers have had a moment to
@@ -294,7 +348,16 @@ public final class LibraryModel {
     private func show(_ computers: [DiscoveredComputer]) {
         reported = computers
         gathered = Self.merging(computers, into: gathered)
+        if discoveryState == .denied, !computers.isEmpty { discoveryState = .searching }
         found = discoveryState == .searched ? result : Self.merging(computers, into: found)
+        if discoveryState == .searched, outcome == .found(0), !found.isEmpty { report(.found(found.count)) }
+    }
+
+    /// Nothing is reported while the app is away from a search that starts over on return.
+    private func report(_ new: SearchOutcome) {
+        guard isAskedFor, !wasInterrupted, outcome != new else { return }
+        outcome = new
+        onOutcome?(new)
     }
 
     /// Both lists as one, in the order of ``DiscoveredComputer/isListed(_:before:)``. A computer that
