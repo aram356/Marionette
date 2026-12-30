@@ -80,10 +80,7 @@ enum BonjourMapping {
         var seen = Set<String>()
         return resolved
             .map { DiscoveredComputer(name: $0.key.name, host: $0.value.host, port: $0.value.port, backendID: backendID) }
-            .sorted {
-                let order = $0.name.localizedStandardCompare($1.name)
-                return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
-            }
+            .sorted(by: DiscoveredComputer.isListed(_:before:))
             .filter { seen.insert($0.id).inserted }
     }
 }

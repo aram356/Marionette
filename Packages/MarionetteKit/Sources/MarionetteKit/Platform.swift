@@ -345,6 +345,12 @@ public struct DiscoveredComputer: Sendable, Hashable, Identifiable {
     }
 
     public var id: String { "\(backendID)|\(host)|\(port)" }
+
+    /// The order computers are listed in: by name, as the Finder orders names.
+    static func isListed(_ first: DiscoveredComputer, before second: DiscoveredComputer) -> Bool {
+        let order = first.name.localizedStandardCompare(second.name)
+        return order == .orderedSame ? first.id < second.id : order == .orderedAscending
+    }
 }
 
 public enum DiscoveryEvent: Sendable, Hashable {

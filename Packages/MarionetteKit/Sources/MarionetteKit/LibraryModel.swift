@@ -55,6 +55,8 @@ public final class LibraryModel {
                 startDiscovery()
             } else {
                 searchLimitTask?.cancel()
+                // The provider reports only changes, so nothing else would take away who has left.
+                if discoveryState == .searched { found = result }
             }
         }
     }
@@ -70,6 +72,12 @@ public final class LibraryModel {
     private var found: [DiscoveredComputer] = []
     /// The latest report of the search that is running.
     @ObservationIgnored private var reported: [DiscoveredComputer] = []
+    /// All that the search that is running has reported.
+    @ObservationIgnored private var gathered: [DiscoveredComputer] = []
+    /// What the library shows once the first answers have had their time. A continuous search shows
+    /// who is there now, any other all that it has found: it may end just after browsing failed,
+    /// which reports an empty network.
+    private var result: [DiscoveredComputer] { searchesContinuously ? reported : gathered }
 
     private let repository: ComputerRepository
     private let secrets: any SecretStore
@@ -225,7 +233,7 @@ public final class LibraryModel {
             try? await clock.sleep(for: Self.firstAnswersTime)
             guard let self, !Task.isCancelled else { return }
             self.discoveryState = .searched
-            self.found = self.reported
+            self.found = self.result
         }
         if !searchesContinuously { limitSearch() }
     }
@@ -280,22 +288,19 @@ public final class LibraryModel {
         searchLimitTask?.cancel()
         searchLimitTask = nil
         reported = []
+        gathered = []
     }
 
-    /// A continuous search shows who is there now, any other all that it has found: it may end just
-    /// after browsing failed, which reports an empty network.
     private func show(_ computers: [DiscoveredComputer]) {
         reported = computers
-        if searchesContinuously, discoveryState == .searched {
-            found = computers
-            return
-        }
-        for computer in computers {
-            if let index = found.firstIndex(where: { $0.id == computer.id }) {
-                found[index] = computer
-            } else {
-                found.append(computer)
-            }
-        }
+        gathered = Self.merging(computers, into: gathered)
+        found = discoveryState == .searched ? result : Self.merging(computers, into: found)
+    }
+
+    /// Both lists as one, in the order of ``DiscoveredComputer/isListed(_:before:)``. A computer that
+    /// is in both is taken from `new`, since it may have been renamed.
+    private static func merging(_ new: [DiscoveredComputer], into old: [DiscoveredComputer]) -> [DiscoveredComputer] {
+        let ids = Set(new.map(\.id))
+        return (old.filter { !ids.contains($0.id) } + new).sorted(by: DiscoveredComputer.isListed(_:before:))
     }
 }

@@ -57,6 +57,46 @@ private final class ScriptedBrowser: BonjourBrowsing {
     }
 }
 
+/// Time that stands still: a wait ends when the test lets its time pass, however busy the machine is.
+private final class SteppedClock: AppClock {
+    private typealias Wait = (duration: Duration, continuation: CheckedContinuation<Void, any Error>)
+    private let waits = Mutex<[UUID: Wait]>([:])
+    var now: Date { Date(timeIntervalSince1970: 0) }
+    var uptime: Double { 0 }
+
+    func sleep(for duration: Duration) async throws {
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let isCancelled = waits.withLock { waits in
+                    if Task.isCancelled { return true }
+                    waits[id] = (duration, continuation)
+                    return false
+                }
+                if isCancelled { continuation.resume(throwing: CancellationError()) }
+            }
+        } onCancel: {
+            waits.withLock { $0.removeValue(forKey: id) }?.continuation.resume(throwing: CancellationError())
+        }
+    }
+
+    func isWaiting(for duration: Duration) -> Bool {
+        waits.withLock { $0.values.contains { $0.duration == duration } }
+    }
+
+    /// Ends the waits of this length, once there is one.
+    @MainActor
+    func pass(_ duration: Duration, sourceLocation: SourceLocation = #_sourceLocation) async throws {
+        try await waitUntil({ isWaiting(for: duration) }, sourceLocation: sourceLocation)
+        let passed = waits.withLock { waits in
+            let passed = waits.filter { $0.value.duration == duration }
+            for id in passed.keys { waits[id] = nil }
+            return passed.values
+        }
+        for wait in passed { wait.continuation.resume() }
+    }
+}
+
 @Suite struct BonjourMappingTests {
     @Test func aBrowseResultsEndpointBecomesAService() {
         let endpoint = NWEndpoint.service(name: "Jamie’s MacBook Air", type: "_rfb._tcp", domain: "local.", interface: nil)
@@ -249,11 +289,20 @@ private final class ScriptedBrowser: BonjourBrowsing {
 
     @MainActor
     private func quickLibrary(_ browser: ScriptedBrowser, defaults: UserDefaults? = nil) throws -> LibraryModel {
+        try library(browser, clock: QuickClock(), defaults: defaults)
+    }
+
+    @MainActor
+    private func library(_ browser: ScriptedBrowser, clock: any AppClock, defaults: UserDefaults? = nil) throws -> LibraryModel {
         LibraryModel(
             repository: ComputerRepository(container: try ComputerRepository.makeContainer(inMemory: true)),
-            secrets: InMemorySecretStore(), discovery: BonjourDiscoveryProvider(browser: browser), clock: QuickClock(), defaults: defaults
+            secrets: InMemorySecretStore(), discovery: BonjourDiscoveryProvider(browser: browser), clock: clock, defaults: defaults
         )
     }
+
+    private let firstAnswersTime = Duration.seconds(1.5)
+    private let searchTime = Duration.seconds(10)
+    private let retryTime = Duration.seconds(2)
 
     @Test func aSearchLeavesTheNetworkAloneAfterAWhileAndKeepsWhatItFound() async throws {
         let browser = ScriptedBrowser(addresses: addresses)
@@ -391,7 +440,7 @@ private final class ScriptedBrowser: BonjourBrowsing {
         browser.send(.failed("the network went away"))
         await eventually { browser.browsedTypes.count == 2 }
         browser.advertise("Build Server")
-        try await waitUntil { library.discovered.map(\.host) == ["Studio-Mac.local", "build.local"] }
+        try await waitUntil { library.discovered.map(\.host) == ["build.local", "Studio-Mac.local"] }
         await library.stopDiscovery()
     }
 
@@ -432,6 +481,178 @@ private final class ScriptedBrowser: BonjourBrowsing {
         try await waitUntil { library.discoveryState == .searched }
         #expect(await library.discovered.isEmpty)
         await library.stopDiscovery()
+    }
+
+    @MainActor
+    @Test func aSearchKeepsWhatItFoundWhenBrowsingFailsBeforeTheFirstAnswersAreIn() async throws {
+        let browser = ScriptedBrowser(addresses: addresses)
+        let clock = SteppedClock()
+        let library = try library(browser, clock: clock)
+        defer { library.stopDiscovery() }
+        library.startDiscovery()
+        try await waitUntil { browser.browsedTypes.count == 1 }
+        browser.advertise("Studio Mac")
+        try await waitUntil { library.discovered.count == 1 }
+        try await clock.pass(firstAnswersTime)
+        try await waitUntil { library.discoveryState == .searched }
+
+        library.startDiscovery()
+        try await waitUntil { browser.browsedTypes.count == 2 }
+        browser.advertise("Build Server")
+        try await waitUntil { library.discovered.count == 2 }
+        browser.send(.failed("the network went away"))
+        try await waitUntil { clock.isWaiting(for: retryTime) }
+        try await clock.pass(firstAnswersTime)
+        try await waitUntil { library.discoveryState == .searched }
+        #expect(library.discovered.map(\.host) == ["build.local"], "only what this search found")
+    }
+
+    @MainActor
+    @Test func aComputerThatAnswersLateIsListedByName() async throws {
+        let browser = ScriptedBrowser(addresses: addresses)
+        let clock = SteppedClock()
+        let library = try library(browser, clock: clock)
+        defer { library.stopDiscovery() }
+        library.startDiscovery()
+        try await waitUntil { browser.browsedTypes.count == 1 }
+        browser.advertise("Studio Mac")
+        try await waitUntil { library.discovered.count == 1 }
+        try await clock.pass(firstAnswersTime)
+        try await waitUntil { library.discoveryState == .searched }
+        browser.advertise("Studio Mac", "Build Server")
+        try await waitUntil { library.discovered.count == 2 }
+        #expect(library.discovered.map(\.name) == ["Build Server", "Studio Mac"])
+    }
+
+    /// The provider reports a network only when it changes, so nothing else would correct the list.
+    @MainActor
+    @Test func turningContinuousSearchOnShowsWhoIsThereNow() async throws {
+        let browser = ScriptedBrowser(addresses: addresses)
+        let clock = SteppedClock()
+        let library = try library(browser, clock: clock)
+        defer { library.stopDiscovery() }
+        library.startDiscovery()
+        try await waitUntil { browser.browsedTypes.count == 1 }
+        browser.advertise("Studio Mac")
+        try await waitUntil { library.discovered.count == 1 }
+        try await clock.pass(firstAnswersTime)
+        try await waitUntil { library.discoveryState == .searched }
+        browser.advertise("Build Server")
+        try await waitUntil { library.discovered.count == 2 }
+        library.searchesContinuously = true
+        #expect(library.discovered.map(\.host) == ["build.local"])
+    }
+
+    @MainActor
+    @Test func turningContinuousSearchOnBeforeTheFirstAnswersKeepsWhatIsShown() async throws {
+        let browser = ScriptedBrowser(addresses: addresses)
+        let clock = SteppedClock()
+        let library = try library(browser, clock: clock)
+        defer { library.stopDiscovery() }
+        library.startDiscovery()
+        try await waitUntil { browser.browsedTypes.count == 1 }
+        browser.advertise("Studio Mac")
+        try await waitUntil { library.discovered.count == 1 }
+        try await clock.pass(firstAnswersTime)
+        try await waitUntil { library.discoveryState == .searched }
+        library.startDiscovery()
+        library.searchesContinuously = true
+        #expect(library.discovered.map(\.host) == ["Studio-Mac.local"])
+        try await clock.pass(firstAnswersTime)
+        try await waitUntil { library.discoveryState == .searched }
+        #expect(library.discovered.isEmpty)
+    }
+
+    @MainActor
+    @Test func turningContinuousSearchOnDuringASearchKeepsItGoing() async throws {
+        let browser = ScriptedBrowser(addresses: addresses)
+        let clock = SteppedClock()
+        let library = try library(browser, clock: clock)
+        defer { library.stopDiscovery() }
+        library.startDiscovery()
+        try await waitUntil { browser.browsedTypes.count == 1 && clock.isWaiting(for: searchTime) }
+        try await clock.pass(firstAnswersTime)
+        try await waitUntil { library.discoveryState == .searched }
+        library.searchesContinuously = true
+        #expect(!clock.isWaiting(for: searchTime), "nothing is left to end the search")
+        browser.send(.failed("the network went away"))
+        try await clock.pass(retryTime)
+        try await waitUntil { browser.browsedTypes.count == 2 }
+        browser.advertise("Studio Mac")
+        try await waitUntil { library.discovered.map(\.host) == ["Studio-Mac.local"] }
+    }
+
+    @MainActor
+    @Test func turningContinuousSearchOffBeforeTheFirstAnswersLetsTheSearchFinish() async throws {
+        let browser = ScriptedBrowser(addresses: addresses)
+        let clock = SteppedClock()
+        let library = try library(browser, clock: clock)
+        defer { library.stopDiscovery() }
+        library.searchesContinuously = true
+        library.searchesContinuously = false
+        #expect(library.discoveryState == .searching)
+        try await waitUntil { browser.browsedTypes.count == 1 }
+        browser.advertise("Studio Mac")
+        try await waitUntil { library.discovered.count == 1 }
+        try await clock.pass(firstAnswersTime)
+        try await waitUntil { library.discoveryState == .searched }
+        #expect(!browser.isStopped)
+        try await clock.pass(searchTime)
+        try await waitUntil { browser.isStopped }
+        #expect(library.discovered.map(\.host) == ["Studio-Mac.local"])
+    }
+
+    @MainActor
+    @Test func aSearchAfterAccessWasAllowedFindsComputers() async throws {
+        let browser = ScriptedBrowser(addresses: addresses)
+        let clock = SteppedClock()
+        let library = try library(browser, clock: clock)
+        defer { library.stopDiscovery() }
+        library.startDiscovery()
+        try await waitUntil { browser.browsedTypes.count == 1 }
+        browser.send(.permissionDenied)
+        try await waitUntil { library.discoveryState == .denied }
+        library.startDiscovery()
+        try await waitUntil { browser.browsedTypes.count == 2 }
+        browser.advertise("Studio Mac")
+        try await waitUntil { library.discovered.count == 1 }
+        try await clock.pass(firstAnswersTime)
+        try await waitUntil { library.discoveryState == .searched }
+        #expect(library.discovered.map(\.host) == ["Studio-Mac.local"])
+    }
+
+    @MainActor
+    @Test func aSearchWithoutANetworkSaysThatNothingWasFound() async throws {
+        let browser = ScriptedBrowser(addresses: addresses)
+        let clock = SteppedClock()
+        let library = try library(browser, clock: clock)
+        defer { library.stopDiscovery() }
+        library.startDiscovery()
+        try await waitUntil { browser.browsedTypes.count == 1 }
+        browser.send(.failed("there is no network"))
+        try await waitUntil { clock.isWaiting(for: retryTime) }
+        try await clock.pass(firstAnswersTime)
+        try await waitUntil { library.discoveryState == .searched }
+        #expect(library.discovered.isEmpty)
+    }
+
+    @MainActor
+    @Test func twoRefreshesAtOnceBothEnd() async throws {
+        let browser = ScriptedBrowser(addresses: addresses)
+        let clock = SteppedClock()
+        let library = try library(browser, clock: clock)
+        defer { library.stopDiscovery() }
+        var ended = 0
+        for count in 1...2 {
+            Task {
+                await library.refreshDiscovery()
+                ended += 1
+            }
+            try await waitUntil { browser.browsedTypes.count == count }
+        }
+        try await clock.pass(firstAnswersTime)
+        try await waitUntil { ended == 2 }
+        #expect(library.discoveryState == .searched)
     }
 
     @Test func theLibrarySearchesThroughTheProvider() async throws {
