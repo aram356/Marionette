@@ -14,12 +14,13 @@ and the two settings. `LibraryView` and `SettingsView` call it and hold no searc
 
 **Status:** Tasks 1 to 3 were written after the code: they describe what commit `1b25740` contains. Not
 every test was watched failing before that code existed; that is known only for the three named in
-Task 1, Step 4. Task 4 was done after the pull request's first review. A ticked step is done; what is
-left is in Task 5.
+Task 1, Step 4. Task 4 was done after the pull request's first review and Task 5 after its second. A
+ticked step is done; what is left is in Task 6.
 
 ## Global Constraints
 
-- A search lasts 10 s; its first answers get 1.5 s; browsing that failed is tried again after 2 s.
+- A search lasts 10 s; its first answers get 1.5 s; browsing that failed is tried again after 2 s; a
+  denial counts after 1 s in front.
 - Both settings are off by default. Keys: `library.searchesAtLaunch`, `library.searchesContinuously`.
 - `RemoteDesktopCore` and `BonjourDiscoveryProvider` do not change.
 - Found computers are listed by name, in the order `BonjourMapping` puts them.
@@ -133,18 +134,53 @@ What the spec implies and no test in `1b25740` exercises, most likely first. Tas
   `swift test --package-path Packages/MarionetteKit --filter BonjourDiscoveryProviderTests`.
   Expected: PASS.
 
-### Task 5: Verification
+### Task 5: What the second review found
+
+**Files:**
+- Modify: `Packages/MarionetteKit/Sources/MarionetteKit/LibraryModel.swift`, `Scenarios.swift` (scenario
+  `first-launch-denied`)
+- Modify: `App/Marionette/MarionetteApp.swift`, `App/Marionette/Library/LibraryView.swift`,
+  `App/Marionette/Resources/Localizable.xcstrings`
+- Test: `BonjourTests.swift`, `App/MarionetteUITests/SessionFlowTests.swift`, `ScreenshotTests.swift`
+
+**Interfaces:**
+- Consumes: Task 1's `LibraryModel`, Task 4's `SteppedClock`
+- Produces: `LibraryModel.SearchOutcome` (`.found(Int)`, `.denied`) and
+  `var onOutcome: ((SearchOutcome) -> Void)?`; `AppLifecycle`, which replaces `SessionLifecycle`, calls
+  `appIsInFront(_:)` and sets `onOutcome`; accessibility identifier `open-settings`
+
+- [x] **Step 1: A denial counts once the app has stayed in front for 1 s, and a return to the app tries
+  again after one.** Tests, which failed before the fix: `allowingAccessAfterAnEarlyDenialFindsComputers`,
+  with the denial before and after leaving, and `eachReturnTriesOnceMoreWhileAccessIsOff`. The denial
+  stays on screen during such a try, which Search Continuously must not take for the end of the search:
+  `turningContinuousSearchOffDuringATryAfterADenialLetsItFinish`. The end of a search does not cut that
+  second short, and leaving the app during it means that the search starts over:
+  `aDenialJustBeforeASearchEndsStillCounts`, `aDenialCountsOnlyWhileTheAppStaysInFront`.
+- [x] **Step 2: `appIsInFront(_:)` hears about the app, not a window**, from the notifications of
+  `UIApplication`. There is no lasting test: only the system's own menus open a second library window. It
+  was checked with a temporary build on an iPad simulator, against the old wiring.
+- [x] **Step 3: The outcome of a search.** Tests: `everySearchThePersonStartsHasItsOwnOutcome`,
+  `aSearchThatIsToStartOverHasNoOutcomeYet`, `aSearchNobodyAskedForHasNoOutcome`,
+  `theFirstComputerToAnswerIsReportedAlsoWhileTheAppIsAway`. `AppLifecycle` announces it, unless a session
+  is presented. Strings: "%lld Computers Found", with a singular, and "Searching…".
+- [x] **Step 4: A denied search says so where it can be seen.** Tests, both at the largest text size:
+  `testADeniedSearchSaysSoWhereItWasStarted` for the empty library, and
+  `testADeniedSearchScrollsToWhereItSaysSo` for one with computers and the donation tip, twice in a row.
+
+### Task 6: Verification
 
 What has been run, on which commit and with what result, is in the pull request.
 
 - [x] **Step 1: The project review** (`.agents/skills/project-review`). Expected: every finding fixed or
-  answered in the pull request. Run it again if the code changes.
+  answered in the pull request. Run it again if the code changes. The commits up to `66bfcbe` have no
+  `Assisted-by` tag and keep that, by the owner's decision not to rewrite the branch. A branch for the
+  original project needs the tag on every commit.
 - [x] **Step 2: All package tests.** Run: `Scripts/test.sh`. Expected: "passed" for every package.
 - [x] **Step 3: The string catalogues.** Run: `Scripts/sync-string-catalogs.py` after a build. Expected:
   no changes.
 - [ ] **Step 4: The whole UI suite without a failure.** Run: `Scripts/ui-test.sh`, with no other
   simulator open and no heavy work on the Mac. Expected: `** TEST EXECUTE SUCCEEDED **` for the iPhone
-  and the iPad. The one full run so far had 9 failures, which passed when run alone.
+  and the iPad. The iPhone has had such a run; the iPad's runs each had a failure that was not the app's.
 - [ ] **Step 5: A device.** Remove the app, install it and open it: iOS asks nothing. Tap Search This
   Network, leave the question up for more than 10 s, tap Allow. Expected: Macs appear without a second
   tap.

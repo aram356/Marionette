@@ -62,8 +62,18 @@ search kept running after its time without the person having chosen that.
 - A search during which the app leaves the front starts over on return. The iOS Local Network question takes
   the app out of front too, and can stay up for longer than a search lasts, so the first search on a
   fresh install relies on this.
-- Returning starts no search that was not already running.
-- If access to the local network is denied, returning does not search again. Refresh does.
+- Returning starts no search that was not already running or denied.
+- iOS may refuse the search that makes it ask before the person has answered. A denial therefore counts
+  only once the app has stayed in front for another **1 s**. Until then, and while the question is up,
+  the library shows that it is searching. So does a later search that the person starts while access is
+  off, before the library says so again.
+- While access to the local network is denied, each return tries once more, since access can be allowed
+  in Settings. While it is off, iOS refuses at once and does not ask again. The library goes on saying
+  that access is off until such a try has found a computer or its first answers have had their time. With
+  Settings in a window beside the app on an iPad there may be no return; Refresh searches then.
+- What counts is the app, not one of its windows: a second library window that closes or goes to the
+  background changes nothing while another one is in front. If iOS takes the whole app out of front for a
+  moment while a window opens, a running search starts over then.
 
 ### Settings
 
@@ -90,7 +100,22 @@ search gets the 10 s of any other.
   (prominent) and **Add Manually**.
 - After a search without results the title is No Computers Found, and both buttons stay.
 - The tip that points at + appears once a search has found Macs, not before.
-- With access denied, the explanation of how to allow it appears as well.
+- With access denied, the title says so, with a line on why it matters, and **Open Settings** takes the
+  place of Search This Network. The answer is then where the person tapped, at the largest text size too.
+  With computers in the library the same explanation is a card above them. The library scrolls up to it,
+  and the tip that asks for a donation gives up its place at the top.
+
+### VoiceOver
+
+- While the first answers are on their way, the button, or the progress indicator beside On This Network,
+  says Searching.
+- What a search has come to is announced once, when its first answers are in: how many computers it found,
+  saved ones included, that it found none, or that access is off. If it found none, the first one to
+  answer after that is announced too.
+- Only searches that the person starts are announced, also when they start over on return. Those of the two
+  settings are not.
+- Nothing is announced while the app is away from a search that will start over, as it is while the Local
+  Network question is up, or while a session covers the library.
 
 ### Where it lives
 
@@ -110,6 +135,9 @@ These were not asked for in so many words. They were listed for approval, and ap
 ## Constraints and dependencies
 
 - iOS decides when to ask for Local Network access: at the first use of the network, once per install.
+- Whether iOS refuses the first search before its question is answered, and how soon the question is on
+  screen after that, can only be seen on a device: the simulator has no local network privacy. The 1 s
+  that a denial waits is an estimate.
 - Every new string has a zh-Hans value. They still need checking by a native speaker.
 - Nothing has to land before this change.
 
@@ -125,4 +153,7 @@ These were not asked for in so many words. They were listed for approval, and ap
    the app runs. Refresh interrupts it and it goes on. Turning it off ends it.
 6. Both settings are off on a fresh install and are remembered.
 7. A search interrupted by leaving the app starts over on return, and finds Macs after the Local
-   Network question has been answered with Allow.
+   Network question has been answered with Allow, whether iOS refused the search before that or not.
+8. A search that ends in a denial says so on screen without any scrolling by the person, at every text
+   size.
+9. VoiceOver says how a search that the person started has ended.
