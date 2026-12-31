@@ -14,8 +14,8 @@ and the two settings. `LibraryView` and `SettingsView` call it and hold no searc
 
 **Status:** Tasks 1 to 3 were written after the code: they describe what commit `1b25740` contains. Not
 every test was watched failing before that code existed; that is known only for the three named in
-Task 1, Step 4. Task 4 was done after the pull request's first review and Task 5 after its second. A
-ticked step is done; what is left is in Task 6.
+Task 1, Step 4. Task 4 was done after the pull request's first review, Task 5 after its second and
+Task 6 after its third. A ticked step is done; what is left is in Task 7.
 
 ## Global Constraints
 
@@ -157,8 +157,7 @@ What the spec implies and no test in `1b25740` exercises, most likely first. Tas
   second short, and leaving the app during it means that the search starts over:
   `aDenialJustBeforeASearchEndsStillCounts`, `aDenialCountsOnlyWhileTheAppStaysInFront`.
 - [x] **Step 2: `appIsInFront(_:)` hears about the app, not a window**, from the notifications of
-  `UIApplication`. There is no lasting test: only the system's own menus open a second library window. It
-  was checked with a temporary build on an iPad simulator, against the old wiring.
+  `UIApplication`. Its lasting test is Task 6, Step 1.
 - [x] **Step 3: The outcome of a search.** Tests: `everySearchThePersonStartsHasItsOwnOutcome`,
   `aSearchThatIsToStartOverHasNoOutcomeYet`, `aSearchNobodyAskedForHasNoOutcome`,
   `theFirstComputerToAnswerIsReportedAlsoWhileTheAppIsAway`. `AppLifecycle` announces it, unless a session
@@ -167,7 +166,30 @@ What the spec implies and no test in `1b25740` exercises, most likely first. Tas
   `testADeniedSearchSaysSoWhereItWasStarted` for the empty library, and
   `testADeniedSearchScrollsToWhereItSaysSo` for one with computers and the donation tip, twice in a row.
 
-### Task 6: Verification
+### Task 6: What the third review found
+
+**Files:**
+- Modify: `Packages/MarionetteKit/Sources/MarionetteKit/AppEnvironment.swift` (launch argument),
+  `Platform.swift`, `Scenarios.swift` (scenario `numbered-searches`)
+- Modify: `App/Marionette/MarionetteApp.swift`, `Docs/testing.md`
+- Test: `App/MarionetteUITests/SessionFlowTests.swift`, `LiveConnectionTests.swift`, `LibraryTests.swift`
+
+**Interfaces:**
+- Consumes: `AppLifecycle` from Task 5
+- Produces: `-MarionetteSecondWindow` (`LaunchOptions.opensSecondWindow`), which opens a second library
+  window once the first search has its first answers; `NumberedDiscoveryProvider`, whose searches find
+  "Search 1", "Search 2" and so on
+
+- [x] **Step 1: A covered library window starts no search later.** Test:
+  `testCoveringALibraryWindowLeavesNoSearchForLaterOnIPad`: search, let a second library window cover
+  the first, let the search end, leave the app, come back. It fails with the scene phase of a window in
+  place of the app's notifications. Unit tests: `eachNumberedSearchFindsAComputerOfItsOwn`,
+  `launchArgumentsAreParsed`.
+- [x] **Step 2: The live test answers the question before it waits for the search.**
+  `testFreshInstallAsksAboutTheLocalNetworkAtTheFirstSearch` taps Refresh, leaves the question up for
+  12 s, allows access, and then waits for Macs. Running it is Task 7, Step 6.
+
+### Task 7: Verification
 
 What has been run, on which commit and with what result, is in the pull request.
 
@@ -178,12 +200,13 @@ What has been run, on which commit and with what result, is in the pull request.
 - [x] **Step 2: All package tests.** Run: `Scripts/test.sh`. Expected: "passed" for every package.
 - [x] **Step 3: The string catalogues.** Run: `Scripts/sync-string-catalogs.py` after a build. Expected:
   no changes.
-- [ ] **Step 4: The whole UI suite without a failure.** Run: `Scripts/ui-test.sh`, with no other
+- [x] **Step 4: The whole UI suite without a failure.** Run: `Scripts/ui-test.sh`, with no other
   simulator open and no heavy work on the Mac. Expected: `** TEST EXECUTE SUCCEEDED **` for the iPhone
-  and the iPad. The iPhone has had such a run; the iPad's runs each had a failure that was not the app's.
+  and the iPad. Run again if the code changes.
 - [ ] **Step 5: A device.** Remove the app, install it and open it: iOS asks nothing. Tap Search This
   Network, leave the question up for more than 10 s, tap Allow. Expected: Macs appear without a second
-  tap.
+  tap. If they do not, the search has to start over after such a question too (see the spec's
+  Constraints).
 - [ ] **Step 6: The live test**, on a device with the app removed first:
   `testFreshInstallAsksAboutTheLocalNetworkAtTheFirstSearch`, run as the `live-testing` skill describes.
   Expected: PASS.

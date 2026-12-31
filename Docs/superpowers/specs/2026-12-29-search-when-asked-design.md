@@ -59,14 +59,14 @@ search kept running after its time without the person having chosen that.
 
 ### Leaving the app
 
-- A search during which the app leaves the front starts over on return. The iOS Local Network question takes
-  the app out of front too, and can stay up for longer than a search lasts, so the first search on a
-  fresh install relies on this.
+- A search during which the app leaves the front starts over on return. The first search on a fresh
+  install relies on this: answering the iOS Local Network question is expected to be such a return. When
+  the app leaves the front for it is under Constraints.
 - Returning starts no search that was not already running or denied.
 - iOS may refuse the search that makes it ask before the person has answered. A denial therefore counts
-  only once the app has stayed in front for another **1 s**. Until then, and while the question is up,
-  the library shows that it is searching. So does a later search that the person starts while access is
-  off, before the library says so again.
+  only once the app has stayed in front for another **1 s**. Until then, and for as long as the question
+  keeps the app out of front, the library shows that it is searching. So does a later search that the
+  person starts while access is off, before the library says so again.
 - While access to the local network is denied, each return tries once more, since access can be allowed
   in Settings. While it is off, iOS refuses at once and does not ask again. The library goes on saying
   that access is off until such a try has found a computer or its first answers have had their time. With
@@ -114,8 +114,8 @@ search gets the 10 s of any other.
   answer after that is announced too.
 - Only searches that the person starts are announced, also when they start over on return. Those of the two
   settings are not.
-- Nothing is announced while the app is away from a search that will start over, as it is while the Local
-  Network question is up, or while a session covers the library.
+- Nothing is announced while the app is away from a search that will start over, as it may be while the
+  Local Network question is up, or while a session covers the library.
 
 ### Where it lives
 
@@ -138,6 +138,13 @@ These were not asked for in so many words. They were listed for approval, and ap
 - Whether iOS refuses the first search before its question is answered, and how soon the question is on
   screen after that, can only be seen on a device: the simulator has no local network privacy. The 1 s
   that a denial waits is an estimate.
+- Only a device can show either whether the app is out of front for as long as that question is up. On an
+  iOS 27.3 simulator the question about notifications took it out of front only for a moment, when it
+  was answered. If the Local Network question does the same:
+  - A search that iOS refused starts over once the question has been answered. Until then the library
+    says, behind the question, that access is off.
+  - A search that iOS did not refuse has ended if the question was up for more than 10 s, and does not
+    start over. Refresh finds the Macs then. Criterion 7 would not be met in this case.
 - Every new string has a zh-Hans value. They still need checking by a native speaker.
 - Nothing has to land before this change.
 
