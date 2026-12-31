@@ -413,6 +413,26 @@ public struct SimulatedDiscoveryProvider: DiscoveryProvider {
     }
 }
 
+/// Finds one computer, named after the search that found it ("Search 1", "Search 2", …), so that a
+/// search nobody asked for leaves something to see.
+public final class NumberedDiscoveryProvider: DiscoveryProvider {
+    private let delay: Duration
+    private let searches = Mutex(0)
+
+    public init(delay: Duration) {
+        self.delay = delay
+    }
+
+    public func browse() -> AsyncStream<DiscoveryEvent> {
+        let number = searches.withLock { count in
+            count += 1
+            return count
+        }
+        let computer = DiscoveredComputer(name: "Search \(number)", host: "search-\(number).local", port: 5900, backendID: BackendID.appleScreenSharing)
+        return SimulatedDiscoveryProvider(computers: [computer], delay: delay).browse()
+    }
+}
+
 /// Identifiers of the back ends Marionette knows about, as persisted with saved computers.
 public enum BackendID {
     public static let appleScreenSharing = "apple-screen-sharing"

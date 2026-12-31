@@ -300,6 +300,33 @@ final class SessionFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["refresh"].firstMatch.isEnabled)
     }
 
+    /// A library window that another one covers is not the app leaving the front. Taken for that, it would
+    /// mark the search as interrupted, and the next return to the app would start one nobody asked for.
+    @MainActor
+    func testCoveringALibraryWindowLeavesNoSearchForLaterOnIPad() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "windows of their own are an iPad feature")
+        let app = XCUIApplication.marionette(scenario: "numbered-searches", extra: ["-MarionetteSecondWindow"])
+        app.buttons["search-network"].waitToExist().tap()
+        let libraries = app.navigationBars.matching(identifier: "Computers")
+        let opened = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in libraries.count == 2 }, object: nil)
+        XCTAssertEqual(XCTWaiter().wait(for: [opened], timeout: 10), .completed, "a second library window should open")
+        // The search, which may have started over as the window opened, ends after 10 s. Nothing on
+        // screen says so.
+        Thread.sleep(forTimeInterval: 12)
+        let found = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'discovered-Search '"))
+        let searches = found.allElementsBoundByIndex.map(\.identifier)
+        XCTAssertFalse(searches.isEmpty)
+
+        let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
+        settings.activate()
+        XCTAssertTrue(settings.wait(for: .runningForeground, timeout: 20))
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 20))
+        // Each search finds a computer of its own, and shows it after 1.5 s.
+        let another = found.matching(NSPredicate(format: "NOT (identifier IN %@)", searches)).firstMatch
+        XCTAssertFalse(another.waitForExistence(timeout: 5), "coming back to the app started a search")
+    }
+
     /// At the largest text size the whole empty library is taller than a phone's screen.
     @MainActor
     func testADeniedSearchSaysSoWhereItWasStarted() {

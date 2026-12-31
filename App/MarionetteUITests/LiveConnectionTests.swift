@@ -607,10 +607,14 @@ final class LiveConnectionTests: XCTestCase {
         // iOS 27 asks in a card of its own, not an alert.
         let allow = springboard.buttons["Allow"].firstMatch
         XCTAssertFalse(allow.waitForExistence(timeout: 5), "nothing should be asked at launch")
-        app.refreshLibrary()
+        // Not refreshLibrary(): if iOS refuses the search while it asks, Refresh stays disabled until the
+        // question has been answered.
+        app.buttons["refresh"].firstMatch.waitToExist().tap()
         if allow.waitForExistence(timeout: 20) {
             print("LIVE LOCAL NETWORK QUESTION: asked at the first search")
             save(app, "device-local-network-question")
+            // Longer than a search lasts.
+            Thread.sleep(forTimeInterval: 12)
             allow.tap()
         } else {
             print("LIVE LOCAL NETWORK QUESTION: none seen (already answered?)")

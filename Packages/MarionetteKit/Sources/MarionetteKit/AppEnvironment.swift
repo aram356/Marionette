@@ -37,6 +37,9 @@ public struct LaunchOptions: Sendable, Hashable {
     /// `-MarionetteWindowed`: behave as in a window smaller than the screen (UI tests; nothing can
     /// resize the simulator's window from the command line).
     public var isWindowedOverride = false
+    /// `-MarionetteSecondWindow`: a second library window opens during the first search (UI tests). By
+    /// hand it takes the system's own menus, and the app is out of front while they are used.
+    public var opensSecondWindow = false
     /// `-MarionetteThumbnails <folder>`: a JPEG there named after a seeded computer
     /// ("Studio Mac.jpg") is that computer's thumbnail in the library, in place of the simulated
     /// desktop (pictures of the library for the App Store).
@@ -77,6 +80,7 @@ public struct LaunchOptions: Sendable, Hashable {
             case "-MarionetteClipboardMode": clipboardMode = iterator.next().flatMap(ClipboardMode.init(rawValue:))
             case "-MarionetteExternalMode": externalDisplayMode = iterator.next().flatMap(ExternalDisplayMode.init(rawValue:))
             case "-MarionetteWindowed": isWindowedOverride = true
+            case "-MarionetteSecondWindow": opensSecondWindow = true
             case "-MarionetteThumbnails": thumbnailFolder = iterator.next().map { URL(fileURLWithPath: $0, isDirectory: true) }
             case "-MarionetteSessionCount": sessionCount = iterator.next().flatMap { Int($0) }
             case "-MarionetteHDRScreen": isHDRScreenOverride = true
@@ -250,6 +254,7 @@ public final class AppEnvironment {
         let secrets = InMemorySecretStore()
         let keys = SSHKeyStore(secrets: secrets, hardware: SimulatedHardwareKeys())
         let clock: any AppClock = options.isUITestMode ? FixedClock() : SystemClock()
+        let answerTime = Duration.milliseconds(options.isUITestMode ? 50 : 600)
         let repository = ComputerRepository(container: try! ComputerRepository.makeContainer(inMemory: true))
         await SeedData.seed(setup, into: repository, secrets: secrets, clock: clock, thumbnails: options.thumbnailFolder)
         return AppEnvironment(
@@ -262,7 +267,9 @@ public final class AppEnvironment {
             ),
             secrets: secrets,
             sshKeys: keys,
-            discovery: SimulatedDiscoveryProvider(computers: setup.discovered, delay: .milliseconds(options.isUITestMode ? 50 : 600), deniesPermission: setup.discoveryDenied),
+            discovery: setup.numbersSearches
+                ? NumberedDiscoveryProvider(delay: answerTime)
+                : SimulatedDiscoveryProvider(computers: setup.discovered, delay: answerTime, deniesPermission: setup.discoveryDenied),
             pasteboard: pasteboard ?? InMemoryPasteboard(),
             clock: clock,
             defaults: defaults,

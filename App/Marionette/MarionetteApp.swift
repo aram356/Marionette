@@ -14,6 +14,7 @@ struct MarionetteApp: App {
         WindowGroup(id: "library") {
             RootView(bootstrap: bootstrap) { environment in
                 LibraryView(environment: environment)
+                    .modifier(SecondLibraryWindow(environment: environment))
             }
             // Main window only: an attached monitor belongs to the app, not to a window.
             .modifier(ExternalDisplayAccessory(controller: .shared))
@@ -185,6 +186,22 @@ private struct RootView<Content: View>: View {
             if ProcessInfo.processInfo.arguments.contains("-MarionetteMeasurePasteboard") { await PasteboardMeasurement.run() }
         }
         #endif
+    }
+}
+
+/// Opens another library window while the library searches, for a UI test that asks for it.
+private struct SecondLibraryWindow: ViewModifier {
+    let environment: AppEnvironment
+    @Environment(\.openWindow) private var openWindow
+
+    func body(content: Content) -> some View {
+        content.onChange(of: environment.library.discoveryState) { _, state in
+            // The first answers are in, and the search goes on. One window more is enough: if the
+            // search starts over as it opens, this comes by again.
+            guard environment.options.opensSecondWindow, state == .searched,
+                  UIApplication.shared.connectedScenes.count == 1 else { return }
+            openWindow(id: "library")
+        }
     }
 }
 

@@ -441,7 +441,23 @@ import Testing
         #expect(options.foldOverride == .docked)
         #expect(LaunchOptions(arguments: ["Marionette", "-MarionetteFoldOverride", "sideways"]).foldOverride == nil)
         #expect(LaunchOptions(arguments: ["Marionette", "-MarionetteThumbnails", "/tmp/pictures"]).thumbnailFolder?.path == "/tmp/pictures")
+        #expect(LaunchOptions(arguments: ["Marionette", "-MarionetteSecondWindow"]).opensSecondWindow)
         #expect(LaunchOptions(arguments: ["Marionette"]) == LaunchOptions())
+    }
+
+    @Test func eachNumberedSearchFindsAComputerOfItsOwn() async {
+        let environment = await AppEnvironment.make(
+            arguments: ["Marionette", "-MarionetteUITestMode", "-MarionetteScenario", "numbered-searches"], pasteboard: InMemoryPasteboard()
+        )
+        #expect(environment.library.isEmpty)
+        for name in ["Search 1", "Search 2"] {
+            var events = environment.discovery.browse().makeAsyncIterator()
+            guard case .results(let found) = await events.next() else {
+                Issue.record("\(name) reported no computers")
+                return
+            }
+            #expect(found.map(\.name) == [name])
+        }
     }
 
     @Test func theSimulatedEnvironmentIsSeededAndConnects() async throws {

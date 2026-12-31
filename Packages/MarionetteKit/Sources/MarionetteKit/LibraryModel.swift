@@ -79,7 +79,7 @@ public final class LibraryModel {
     /// How long a search that is not continuous lasts. ``BonjourDiscoveryProvider`` gives a machine
     /// 5 s to say where it is and asks again 2 s later; this leaves time for the second answer.
     private static let searchTime = Duration.seconds(10)
-    /// How long a denial waits for the system's question to come up, which takes the app out of front.
+    /// How long a denial waits for the system's question to come up and take the app out of front.
     private static let questionTime = Duration.seconds(1)
 
     /// What the library shows as on the network.
@@ -299,8 +299,8 @@ public final class LibraryModel {
 
     /// Tells the library whether the app is in front. The first time it is, the search of
     /// ``searchesAtLaunch`` or ``searchesContinuously`` starts. A search cut short by leaving the app
-    /// starts over on return. The system's Local Network question, which can stay up for longer than
-    /// a search lasts, takes the app out of front as well.
+    /// starts over on return. The system's questions take the app out of front as well, some only for
+    /// the moment in which they are answered (the one about notifications, iOS 27.3 simulator).
     ///
     /// So does one that was denied, since access can be allowed in Settings. While it is not, the
     /// system refuses again without asking.
