@@ -4,7 +4,8 @@
 - **Pull request:** [#2](https://github.com/aram356/Marionette/pull/2)
 - **Plan:** [2026-12-29-search-when-asked.md](../plans/2026-12-29-search-when-asked.md)
 - **Status:** approved on 2026-12-29. Written after the code: commit `1b25740` was built from decisions
-  made in conversation, and this document records them.
+  made in conversation, and this document records them. On 2027-01-01 the owner agreed to one change of
+  design: a search waits for the answer to the Local Network question.
 
 ## Why
 
@@ -23,7 +24,7 @@ it. Nothing on screen says how to look again, and the empty library offers no bu
 
 ## Not goals
 
-- Changing how machines are found or resolved (`BonjourDiscoveryProvider`), or which services count.
+- Changing how machines are found or resolved, or which services count.
 - Remembering found machines between launches.
 - Noticing that the device has moved to another network.
 
@@ -38,14 +39,22 @@ search kept running after its time without the person having chosen that.
 | Keep searching, but pause behind a session | A small change, and the list stays current. It still searches unasked, and iOS still asks at launch. |
 | One short search at every launch | Found computers appear without a tap. It still searches unasked, and iOS still asks at launch. It is offered as a setting instead. |
 
+For the first search, during which iOS asks for Local Network access:
+
+| Approach | Trade-off |
+|---|---|
+| **Wait for the answer** (chosen) | The time of the search starts when iOS lets the app look, so Macs appear without another tap however long the question is up. Learning that takes one more DNS-SD call, whose behaviour during the question only a device can show. |
+| Start over when the app returns to the front | No new call. The question does not have to take the app out of front, and then the search has ended before the person has answered. This is what the pull request did until its fourth review. |
+| Say that another search is needed | Simple and certain. The first thing a new user does then fails, and has to be done twice. |
+
 ## Design
 
 ### A search
 
 - It starts from the Refresh button in the toolbar, pulling the library down, ⌘R, or Search This
   Network in the empty library.
-- It lasts **10 s**. A machine gets 5 s to say where it is and is asked again 2 s later; 10 s leaves
-  room for the second answer.
+- It lasts **10 s** from when iOS lets the app look. A machine gets 5 s to say where it is and is asked
+  again 2 s later; 10 s leaves room for the second answer.
 - The first answers get **1.5 s**. Until then the library shows that it is searching, and what the
   previous search found stays, so cards do not blink. Afterwards, what was not found again goes.
 - When it ends, what it found stays on screen until the next search. The green dots of saved
@@ -53,24 +62,39 @@ search kept running after its time without the person having chosen that.
   there now.
 - Starting a search while one runs replaces it: there is never more than one.
 - If browsing fails during a search, it is tried again 2 s later, and what was already found stays, also
-  when that happens before the first answers are in.
+  when that happens before the first answers are in. While iOS has not said yet whether the app may look,
+  further failures are followed by longer waits.
 - Computers are listed by name, however late they answer.
 - A machine that has been renamed since the last search is listed once, under its new name.
 
-### Leaving the app
+### The Local Network question
 
-- A search during which the app leaves the front starts over on return. The first search on a fresh
-  install relies on this: answering the iOS Local Network question is expected to be such a return. When
-  the app leaves the front for it is under Constraints.
-- Returning starts no search that was not already running or denied.
+- While iOS asks, the search waits for the answer, however long that takes. The library shows that it is
+  searching.
+- After Allow, the 1.5 s and the 10 s start, and Macs appear without another tap. After Don't Allow, the
+  library says that access is off.
+- The app learns the answer from a service of its own, `_marionette._tcp`, which it registers for this
+  device only, so that nothing goes out on the network. iOS confirms the registration when it allows
+  access, and refuses it when it does not. Browsing by itself does not tell: it is silent while iOS asks,
+  and on a network without machines too.
+- A computer that answers also shows that access is on. Should iOS neither confirm nor refuse, the search
+  goes on until 10 s after the first computer has answered, or until the person searches again. Refresh
+  therefore stays enabled while a search waits.
 - iOS may refuse the search that makes it ask before the person has answered. A denial therefore counts
   only once the app has stayed in front for another **1 s**. Until then, and for as long as the question
   keeps the app out of front, the library shows that it is searching. So does a later search that the
   person starts while access is off, before the library says so again.
-- While access to the local network is denied, each return tries once more, since access can be allowed
-  in Settings. While it is off, iOS refuses at once and does not ask again. The library goes on saying
-  that access is off until such a try has found a computer or its first answers have had their time. With
-  Settings in a window beside the app on an iPad there may be no return; Refresh searches then.
+- If iOS has refused the browsing and not yet the registration, the library goes on waiting for the answer
+  behind such a denial. After Allow it searches by itself.
+- While access is denied, each return to the app tries once more, since access can be allowed in
+  Settings. While it is off, iOS refuses at once and does not ask again. The library goes on saying that
+  access is off until iOS lets such a try look. With Settings in a window beside the app on an iPad there
+  may be no return; Refresh searches then.
+
+### Leaving the app
+
+- A search during which the app leaves the front starts over on return.
+- Returning starts no search that was not already running or denied.
 - What counts is the app, not one of its windows: a second library window that closes or goes to the
   background changes nothing while another one is in front. If iOS takes the whole app out of front for a
   moment while a window opens, a running search starts over then.
@@ -91,8 +115,8 @@ Turned on during a search, Search Continuously takes that search over, and compu
 since it began go from the list. The list of a continuous search is also empty while browsing has
 failed, until the next try is answered.
 
-Turning Search Continuously off ends its search. If the first answers are still on their way, the
-search gets the 10 s of any other.
+Turning Search Continuously off ends its search. If the first answers are still on their way, or iOS
+still asks, the search gets the 10 s of any other.
 
 ### The empty library
 
@@ -114,13 +138,16 @@ search gets the 10 s of any other.
   answer after that is announced too.
 - Only searches that the person starts are announced, also when they start over on return. Those of the two
   settings are not.
-- Nothing is announced while the app is away from a search that will start over, as it may be while the
-  Local Network question is up, or while a session covers the library.
+- Nothing is announced while a search waits for the answer to the Local Network question, unless iOS has
+  refused it meanwhile, while the app is away from a search that will start over, or while a session
+  covers the library.
 
 ### Where it lives
 
 The behaviour is in `LibraryModel` (`MarionetteKit`), with unit tests. `LibraryView` and `SettingsView`
-only call it. `BonjourDiscoveryProvider` and `RemoteDesktopCore` do not change.
+only call it. `BonjourDiscoveryProvider` asks iOS about access while it browses, and reports the answer
+as `DiscoveryEvent.started` or `.permissionDenied`. The app's `NSBonjourServices` lists
+`_marionette._tcp`. `RemoteDesktopCore` does not change.
 
 ## Calls made in the design
 
@@ -135,16 +162,25 @@ These were not asked for in so many words. They were listed for approval, and ap
 ## Constraints and dependencies
 
 - iOS decides when to ask for Local Network access: at the first use of the network, once per install.
-- Whether iOS refuses the first search before its question is answered, and how soon the question is on
-  screen after that, can only be seen on a device: the simulator has no local network privacy. The 1 s
-  that a denial waits is an estimate.
-- Only a device can show either whether the app is out of front for as long as that question is up. On an
-  iOS 27.3 simulator the question about notifications took it out of front only for a moment, when it
-  was answered. If the Local Network question does the same:
-  - A search that iOS refused starts over once the question has been answered. Until then the library
-    says, behind the question, that access is off.
-  - A search that iOS did not refuse has ended if the question was up for more than 10 s, and does not
-    start over. Refresh finds the Macs then. Criterion 7 would not be met in this case.
+- Apple publishes no way to ask whether the app has access, and says that iOS may refuse an operation
+  before the person has answered
+  ([TN3179](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy)).
+  Others [learn it](https://nonstrict.eu/blog/2024/request-and-check-for-local-network-permission/) from a
+  service that they publish on the network and find again. That a registration for this device only waits
+  for the answer in the same way is an assumption. It has been tried only on a Mac with access, where the
+  confirmation took milliseconds.
+- Only a device can show what happens during the question: the simulator has no local network privacy.
+  These cases are open:
+  - iOS confirms the registration before the person has answered, or while access is off. The 10 s then
+    start too early, and a question that is up for longer ends in a search without results. While access
+    is off, each return to the app shows a search for about a second before the library says so again.
+  - iOS refuses the browsing before the person has answered. After the 1 s, which is an estimate, the
+    library says behind the question that access is off, and VoiceOver announces it. If iOS also refuses
+    the registration then, the library searches only when the app returns to the front. Answering the
+    question does not have to be such a return: with the question about notifications on an iOS 27.3
+    simulator it was in some runs and not in others. Without one, Refresh finds the Macs.
+
+  Criterion 7 would not be met in the first case, nor in the second without a return.
 - Every new string has a zh-Hans value. They still need checking by a native speaker.
 - Nothing has to land before this change.
 
@@ -159,8 +195,9 @@ These were not asked for in so many words. They were listed for approval, and ap
 5. Search Continuously searches from the moment it is turned on and from every launch, for as long as
    the app runs. Refresh interrupts it and it goes on. Turning it off ends it.
 6. Both settings are off on a fresh install and are remembered.
-7. A search interrupted by leaving the app starts over on return, and finds Macs after the Local
-   Network question has been answered with Allow, whether iOS refused the search before that or not.
+7. A search interrupted by leaving the app starts over on return. The first search finds Macs once the
+   Local Network question has been answered with Allow, without another tap, however long it was up and
+   whether iOS refused the search before that or not.
 8. A search that ends in a denial says so on screen without any scrolling by the person, at every text
    size.
 9. VoiceOver says how a search that the person started has ended.

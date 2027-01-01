@@ -6,7 +6,7 @@
 
 **Architecture:** `LibraryModel` owns the search: when it starts, how long it lasts, what stays on screen
 and the two settings. `LibraryView` and `SettingsView` call it and hold no search logic.
-`BonjourDiscoveryProvider` is unchanged.
+`BonjourDiscoveryProvider` also reports when iOS lets the app look, which starts the time of a search.
 
 **Tech Stack:** Swift 6, SwiftUI, Observation, Swift Testing for packages, XCTest for UI tests.
 
@@ -14,15 +14,15 @@ and the two settings. `LibraryView` and `SettingsView` call it and hold no searc
 
 **Status:** Tasks 1 to 3 were written after the code: they describe what commit `1b25740` contains. Not
 every test was watched failing before that code existed; that is known only for the three named in
-Task 1, Step 4. Task 4 was done after the pull request's first review, Task 5 after its second and
-Task 6 after its third. A ticked step is done; what is left is in Task 7.
+Task 1, Step 4. Task 4 was done after the pull request's first review, Task 5 after its second,
+Task 6 after its third and Task 7 after its fourth. A ticked step is done; what is left is in Task 8.
 
 ## Global Constraints
 
-- A search lasts 10 s; its first answers get 1.5 s; browsing that failed is tried again after 2 s; a
-  denial counts after 1 s in front.
+- A search lasts 10 s and its first answers get 1.5 s, both from when iOS lets the app look; browsing
+  that failed is tried again after 2 s; a denial counts after 1 s in front.
 - Both settings are off by default. Keys: `library.searchesAtLaunch`, `library.searchesContinuously`.
-- `RemoteDesktopCore` and `BonjourDiscoveryProvider` do not change.
+- `RemoteDesktopCore` does not change.
 - Found computers are listed by name, in the order `BonjourMapping` puts them.
 - Tests poll for a condition with a time-out and never sleep for a fixed time.
 - Every new string has a zh-Hans value in `Localizable.xcstrings`.
@@ -187,9 +187,50 @@ What the spec implies and no test in `1b25740` exercises, most likely first. Tas
   `launchArgumentsAreParsed`.
 - [x] **Step 2: The live test answers the question before it waits for the search.**
   `testFreshInstallAsksAboutTheLocalNetworkAtTheFirstSearch` taps Refresh, leaves the question up for
-  12 s, allows access, and then waits for Macs. Running it is Task 7, Step 6.
+  12 s, allows access, and then waits for Macs. Running it is Task 8, Step 6.
 
-### Task 7: Verification
+### Task 7: A search waits for the answer, which the fourth review led to
+
+**Files:**
+- Modify: `Packages/MarionetteKit/Sources/MarionetteKit/BonjourDiscovery.swift`, `Platform.swift`,
+  `LibraryModel.swift`
+- Modify: `App/Marionette/Library/LibraryView.swift`; `project.yml` and, generated from it,
+  `App/Marionette/Info.plist`
+- Test: `Packages/MarionetteKit/Tests/MarionetteKitTests/BonjourTests.swift`, `LibraryTests.swift`
+
+**Interfaces:**
+- Consumes: Task 1's `LibraryModel`, Task 4's `SteppedClock`
+- Produces: `DiscoveryEvent.started`; `BonjourBrowsing.access() async -> BonjourAccess` (`.allowed`,
+  `.refused`, `.unknown`), which waits while iOS asks; on `LibraryModel`, `isWaitingForAccess` and, for
+  tests, `isRunning`
+
+- [x] **Step 1: The provider reports the answer.** `access()` runs beside the browser. Allowed or unknown
+  becomes `.started`, refused becomes `.permissionDenied`, and a machine that answers counts as allowed.
+  Browsing that is refused while iOS asks starts again once it is allowed; browsing that fails meanwhile
+  is tried again after 2 s, then at growing intervals, without asking anew. No event is dropped, or a busy
+  network could push `.started` out. Tests:
+  `thePersonsAnswerIsReportedWhenItComes`, `aMachineThatAnswersShowsThatAccessIsOn`,
+  `browsingRefusedWhileTheSystemAsksStartsAgainOnceItIsAllowed`,
+  `browsingStartsAgainWhenAMachineAnswersAfterItWasRefused`,
+  `browsingThatFailsWhileTheSystemAsksIsTriedAgain`, `aSearchWhoseBrowsingAlwaysFailsEnds`,
+  `theStartIsNotLostOnANetworkWithManyMachines`.
+- [x] **Step 2: The live `access()`** registers `_marionette._tcp` with `DNSServiceRegister` on
+  `kDNSServiceInterfaceIndexLocalOnly`, and ends the registration with its first answer. It shares
+  `BonjourOperation` with `resolve(_:)`. The service type is in `NSBonjourServices`.
+- [x] **Step 3: The 1.5 s and the 10 s start at `.started`**, also when that follows a denial. Tests,
+  which failed with the old timing: `aSearchGetsItsTimeOnceTheSystemAllowsIt` and
+  `allowingAccessFindsComputersInWhateverOrderThingsHappen`, which goes through every order of an early
+  refusal, Allow, leaving and coming back. Also `aComputerThatAnswersStartsTheTimeOfASearchToo` and
+  `aDenialThatIsTakenBackAtOnceIsNotShown`. Refresh is enabled while `isWaitingForAccess`.
+- [x] **Step 4: A denial that is announced again at each return fails a test.**
+  `eachReturnTriesOnceMoreWhileAccessIsOff` waits until each denial has counted before it goes on.
+- [x] **Step 5: The app with a question that is up for more than 10 s**, in a temporary build in which the
+  question about notifications stands in for the one about the local network. Expected: behind the
+  question the library shows that it is searching; after Allow the Mac is listed without another tap, and
+  the search ends 10 s later, also if the browsing was refused while the question was up; after Don't
+  Allow the library says that access is off.
+
+### Task 8: Verification
 
 What has been run, on which commit and with what result, is in the pull request.
 
@@ -204,9 +245,10 @@ What has been run, on which commit and with what result, is in the pull request.
   simulator open and no heavy work on the Mac. Expected: `** TEST EXECUTE SUCCEEDED **` for the iPhone
   and the iPad. Run again if the code changes.
 - [ ] **Step 5: A device.** Remove the app, install it and open it: iOS asks nothing. Tap Search This
-  Network, leave the question up for more than 10 s, tap Allow. Expected: Macs appear without a second
-  tap. If they do not, the search has to start over after such a question too (see the spec's
-  Constraints).
+  Network, leave the question up for more than 10 s, tap Allow. Expected: until then the library shows
+  that it is searching, and afterwards Macs appear without a second tap. If not, one of the open cases
+  under the spec's Constraints applies. Repeat with Don't Allow. Expected: the library says that access is
+  off, and goes on saying so without a break when the app is left and comes back.
 - [ ] **Step 6: The live test**, on a device with the app removed first:
   `testFreshInstallAsksAboutTheLocalNetworkAtTheFirstSearch`, run as the `live-testing` skill describes.
   Expected: PASS.
