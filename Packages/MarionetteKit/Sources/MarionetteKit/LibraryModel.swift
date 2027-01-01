@@ -12,7 +12,8 @@ public final class LibraryModel {
     public enum DiscoveryState: Sendable, Hashable {
         /// Not asked to look (yet).
         case idle
-        /// Looking, with the first answers still on their way.
+        /// Looking, with the first answers still on their way, or waiting for the person to answer the
+        /// system's question about the local network.
         case searching
         /// The first answers have had their time. Later ones still show up for as long as the search
         /// runs; see ``LibraryModel/searchesContinuously``.
@@ -54,15 +55,15 @@ public final class LibraryModel {
     }
     private static let searchesAtLaunchKey = "library.searchesAtLaunch"
     /// A search runs for as long as the app does, from the moment this is turned on or the app is
-    /// launched. Looking again interrupts it for a fresh start. Without it a search lasts 10 s. Kept
-    /// between launches.
+    /// launched. Looking again interrupts it for a fresh start. Without it a search lasts 10 s from when
+    /// the system allows it. Kept between launches.
     public var searchesContinuously: Bool {
         didSet {
             guard searchesContinuously != oldValue else { return }
             defaults?.set(searchesContinuously, forKey: Self.searchesContinuouslyKey)
             if !searchesContinuously {
                 // One whose first answers are still on their way gets the time of any other search.
-                if awaitsFirstAnswers { limitSearch() } else { endSearch() }
+                if !awaitsFirstAnswers { endSearch() } else if hasStarted { limitSearch() }
             } else if discoveryTask == nil {
                 search(isAskedFor: false)
             } else {
@@ -102,6 +103,15 @@ public final class LibraryModel {
     private var discoveryTask: Task<Void, Never>?
     /// Ends ``DiscoveryState/searching``.
     private var firstAnswersTask: Task<Void, Never>?
+    /// Held until the system lets the search look: its time starts then, not while the person reads the
+    /// system's question.
+    private var start: AsyncStream<Void>.Continuation?
+    private var hasStarted: Bool { start == nil }
+    /// A search waits for the system to let it look. Another one can be started meanwhile, should the
+    /// system never answer.
+    public var isWaitingForAccess: Bool { discoveryTask != nil && !hasStarted }
+    /// Shows a denial once it counts.
+    private var denialTask: Task<Void, Never>?
     /// Ends a search that is not continuous.
     private var searchLimitTask: Task<Void, Never>?
     /// The app has been in front since it was launched.
@@ -114,6 +124,8 @@ public final class LibraryModel {
     @ObservationIgnored private var isAskedFor = false
     /// What ``onOutcome`` was last called with for that search.
     @ObservationIgnored private var outcome: SearchOutcome?
+    /// A search runs, or has been refused while the app is away and starts over on return. For tests.
+    var isRunning: Bool { discoveryTask != nil }
     /// A search runs whose first answers are still on their way. One that is tried again after a
     /// denial leaves ``discoveryState`` at that.
     private var awaitsFirstAnswers: Bool { discoveryTask != nil && discoveryState != .searched }
@@ -246,26 +258,28 @@ public final class LibraryModel {
     private func browse() {
         cancelDiscovery()
         if discoveryState != .denied { discoveryState = .searching }
+        awaitStart()
         discoveryTask = Task { [weak self, discovery, clock] in
             while !Task.isCancelled {
+                var isDenied = false
                 for await event in discovery.browse() {
                     guard let self, !Task.isCancelled else { return }
                     switch event {
+                    case .started:
+                        isDenied = false
+                        self.searchStarts()
                     case .results(let computers):
                         self.show(computers)
                     case .permissionDenied:
-                        // The search that makes the system ask may be refused before the person has
-                        // answered. It starts over once they have, so until then its outcome is open.
-                        self.firstAnswersTask?.cancel()
-                        self.searchLimitTask?.cancel()
-                        if self.discoveryState == .searched { self.discoveryState = .searching }
-                        if self.isAway { self.wasInterrupted = true } else { try? await clock.sleep(for: Self.questionTime) }
-                        guard !Task.isCancelled, !self.wasInterrupted else { return }
-                        self.stopDiscovery()
-                        self.discoveryState = .denied
-                        self.report(.denied)
-                        return
+                        isDenied = true
+                        self.searchIsDenied()
                     }
+                }
+                if isDenied {
+                    await self?.denialTask?.value
+                    guard let self, !Task.isCancelled, !self.wasInterrupted else { return }
+                    self.cancelDiscovery()
+                    return
                 }
                 // Browsing stopped by itself (the network went away, or the system dropped it while
                 // the app was in the background). Look again in a moment.
@@ -273,14 +287,52 @@ public final class LibraryModel {
                 guard self != nil else { return }
             }
         }
+    }
+
+    private func awaitStart() {
+        let (started, start) = AsyncStream<Void>.makeStream()
+        self.start = start
+        firstAnswersTask?.cancel()
         firstAnswersTask = Task { [weak self, clock] in
+            for await _ in started {}
             try? await clock.sleep(for: Self.firstAnswersTime)
             guard let self, !Task.isCancelled else { return }
             self.discoveryState = .searched
             self.found = self.result
             self.report(.found(self.found.count))
         }
+    }
+
+    /// The system lets the search look. Only the first time counts, and the first after a denial.
+    private func searchStarts() {
+        guard let start else { return }
+        self.start = nil
+        denialTask?.cancel()
+        start.finish()
+        discoveryState = .searching
         if !searchesContinuously { limitSearch() }
+    }
+
+    /// The search that makes the system ask may be refused before the person has answered. It starts once
+    /// they have allowed it, or starts over when they come back from answering, so for a moment its
+    /// outcome stays open.
+    private func searchIsDenied() {
+        searchLimitTask?.cancel()
+        awaitStart()
+        (reported, gathered) = ([], [])
+        if discoveryState == .searched { discoveryState = .searching }
+        denialTask?.cancel()
+        guard !isAway else {
+            wasInterrupted = true
+            return
+        }
+        denialTask = Task { [weak self, clock] in
+            try? await clock.sleep(for: Self.questionTime)
+            guard let self, !Task.isCancelled, !self.wasInterrupted else { return }
+            self.found = []
+            self.discoveryState = .denied
+            self.report(.denied)
+        }
     }
 
     private func limitSearch() {
@@ -339,6 +391,9 @@ public final class LibraryModel {
         discoveryTask = nil
         firstAnswersTask?.cancel()
         firstAnswersTask = nil
+        start = nil
+        denialTask?.cancel()
+        denialTask = nil
         searchLimitTask?.cancel()
         searchLimitTask = nil
         reported = []
@@ -348,7 +403,6 @@ public final class LibraryModel {
     private func show(_ computers: [DiscoveredComputer]) {
         reported = computers
         gathered = Self.merging(computers, into: gathered)
-        if discoveryState == .denied, !computers.isEmpty { discoveryState = .searching }
         found = discoveryState == .searched ? result : Self.merging(computers, into: found)
         if discoveryState == .searched, outcome == .found(0), !found.isEmpty { report(.found(found.count)) }
     }

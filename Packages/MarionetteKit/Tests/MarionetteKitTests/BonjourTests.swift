@@ -10,8 +10,12 @@ import Testing
 
 private final class ScriptedBrowser: BonjourBrowsing {
     private struct State {
+        /// What the system has decided; `nil` while it asks.
+        var access: BonjourAccess? = .allowed
+        var accessRequests: [UUID: CheckedContinuation<BonjourAccess, Never>] = [:]
         var continuation: AsyncStream<BonjourBrowseEvent>.Continuation?
         var browsedTypes: [String] = []
+        var failsAtOnce = false
         var isStopped = false
         var addresses: [String: BonjourAddress] = [:]
         var resolveRequests: [String] = []
@@ -25,7 +29,37 @@ private final class ScriptedBrowser: BonjourBrowsing {
 
     var browsedTypes: [String] { state.withLock { $0.browsedTypes } }
     var isStopped: Bool { state.withLock { $0.isStopped } }
+    /// Somebody waits to hear about access.
+    var isAsked: Bool { state.withLock { !$0.accessRequests.isEmpty } }
     var resolveRequests: [String] { state.withLock { $0.resolveRequests } }
+
+    /// Answers those who have asked about access, and those who ask from now on.
+    func decide(_ access: BonjourAccess?) {
+        let requests = state.withLock { state in
+            state.access = access
+            guard access != nil else { return [UUID: CheckedContinuation<BonjourAccess, Never>]() }
+            defer { state.accessRequests = [:] }
+            return state.accessRequests
+        }
+        if let access { requests.values.forEach { $0.resume(returning: access) } }
+    }
+
+    func access() async -> BonjourAccess {
+        let id = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let answer: BonjourAccess? = state.withLock { state in
+                    if Task.isCancelled { return .unknown }
+                    if let access = state.access { return access }
+                    state.accessRequests[id] = continuation
+                    return nil
+                }
+                if let answer { continuation.resume(returning: answer) }
+            }
+        } onCancel: {
+            state.withLock { $0.accessRequests.removeValue(forKey: id) }?.resume(returning: .unknown)
+        }
+    }
 
     func answer(_ name: String, with address: BonjourAddress) {
         state.withLock { $0.addresses[name] = address }
@@ -39,11 +73,16 @@ private final class ScriptedBrowser: BonjourBrowsing {
         send(.services(Set(names.map { BonjourService(name: $0, type: "_rfb._tcp", domain: "local.") })))
     }
 
+    func failAtOnce() {
+        state.withLock { $0.failsAtOnce = true }
+    }
+
     func browse(type: String) -> AsyncStream<BonjourBrowseEvent> {
         AsyncStream { continuation in
             state.withLock {
                 $0.browsedTypes.append(type)
                 $0.continuation = continuation
+                if $0.failsAtOnce { continuation.yield(.failed("Bonjour is not running")) }
             }
             continuation.onTermination = { [weak self] _ in self?.state.withLock { $0.isStopped = true } }
         }
@@ -54,6 +93,70 @@ private final class ScriptedBrowser: BonjourBrowsing {
             $0.resolveRequests.append(service.name)
             return $0.addresses[service.name]
         }
+    }
+}
+
+/// Discovery on a network with one Mac, behind the system's question.
+private final class GuardedDiscovery: DiscoveryProvider {
+    private struct Pass {
+        let output: AsyncStream<DiscoveryEvent>.Continuation
+        var sent = 0
+        var requested = 0
+    }
+
+    private struct State {
+        var access = Access.asked
+        var passes: [UUID: Pass] = [:]
+
+        mutating func tell(_ id: UUID) {
+            let events: [DiscoveryEvent] = switch access {
+            case .asked: []
+            case .refusedForNow, .refused: [.permissionDenied]
+            case .allowed: [.started, .results([GuardedDiscovery.mac])]
+            }
+            for event in events { passes[id]?.output.yield(event) }
+            passes[id]?.sent += events.count
+            if access == .refused { passes.removeValue(forKey: id)?.output.finish() }
+        }
+    }
+
+    enum Access: Sendable {
+        /// The system asks, and says nothing.
+        case asked
+        /// The system asks, and refuses meanwhile. Its answer is still to come.
+        case refusedForNow
+        case refused, allowed
+    }
+
+    static let mac = DiscoveredComputer(name: "Studio Mac", host: "studio-mac.local", port: 5900, backendID: BackendID.appleScreenSharing)
+    private let state = Mutex(State())
+
+    var isBrowsed: Bool { state.withLock { !$0.passes.isEmpty } }
+    var isAllowed: Bool { state.withLock { $0.access == .allowed } }
+    /// The consumer has dealt with all it was told: it has asked for more.
+    var hasBeenHeard: Bool { state.withLock { $0.passes.values.contains { $0.sent > 0 && $0.requested > $0.sent } } }
+
+    func decide(_ access: Access) {
+        state.withLock { state in
+            state.access = access
+            for id in state.passes.keys { state.tell(id) }
+        }
+    }
+
+    func browse() -> AsyncStream<DiscoveryEvent> {
+        let id = UUID()
+        let (events, output) = AsyncStream<DiscoveryEvent>.makeStream()
+        state.withLock { state in
+            state.passes[id] = Pass(output: output)
+            state.tell(id)
+        }
+        return AsyncStream(unfolding: { [weak self] in
+            self?.state.withLock { $0.passes[id]?.requested += 1 }
+            var iterator = events.makeAsyncIterator()
+            return await iterator.next()
+        }, onCancel: { [weak self] in
+            _ = self?.state.withLock { $0.passes.removeValue(forKey: id) }
+        })
     }
 }
 
@@ -84,6 +187,18 @@ private final class SteppedClock: AppClock {
         waits.withLock { $0.values.contains { $0.duration == duration } }
     }
 
+    /// Lets so much time pass that every wait ends, and those that follow from it.
+    @MainActor
+    func passALongTime() async {
+        for _ in 0..<50 {
+            await Task.yield()
+            for wait in waits.withLock({ waits in
+                defer { waits = [:] }
+                return Array(waits.values)
+            }) { wait.continuation.resume() }
+        }
+    }
+
     /// Ends the waits of this length, once there is one.
     @MainActor
     func pass(_ duration: Duration, sourceLocation: SourceLocation = #_sourceLocation) async throws {
@@ -112,6 +227,9 @@ private final class SteppedClock: AppClock {
         #expect(BonjourMapping.isPolicyDenied(denied))
         #expect(!BonjourMapping.isPolicyDenied(other))
         #expect(!BonjourMapping.isPolicyDenied(.posix(.ENETDOWN)))
+        #expect(BonjourMapping.access(for: DNSServiceErrorType(kDNSServiceErr_PolicyDenied)) == .refused)
+        #expect(BonjourMapping.access(for: DNSServiceErrorType(kDNSServiceErr_NoError)) == .allowed)
+        #expect(BonjourMapping.access(for: DNSServiceErrorType(kDNSServiceErr_ServiceNotRunning)) == .unknown)
         #expect(BonjourMapping.event(for: .waiting(denied)) == .permissionDenied)
         #expect(BonjourMapping.event(for: .failed(denied)) == .permissionDenied)
         // Waiting for a network to come back is not a failure.
@@ -173,12 +291,11 @@ private final class SteppedClock: AppClock {
         let provider = BonjourDiscoveryProvider(browser: browser, serviceType: "_rfb._tcp", backendID: BackendID.vnc)
         var events = provider.browse().makeAsyncIterator()
 
-        async let first = events.next()
+        #expect(await events.next() == .started)
         await eventually { browser.browsedTypes == ["_rfb._tcp"] }
         // "Ghost" is advertised but never answers: it cannot be connected to, so it is not listed.
         browser.advertise("Studio Mac", "Ghost")
         var snapshots: [[DiscoveredComputer]] = []
-        if case .results(let computers) = await first { snapshots.append(computers) }
         while snapshots.last?.count != 1, case .results(let computers) = await events.next() { snapshots.append(computers) }
         #expect(snapshots.last == [DiscoveredComputer(name: "Studio Mac", host: "Studio-Mac.local", port: 5900, backendID: BackendID.vnc)])
 
@@ -203,12 +320,12 @@ private final class SteppedClock: AppClock {
     /// was suspended) stayed off the list until a refresh, though it was still advertised.
     @Test func aMachineThatDidNotAnswerAtFirstIsAskedAgainUntilItDoes() async throws {
         let browser = ScriptedBrowser()
-        let provider = BonjourDiscoveryProvider(browser: browser, resolveRetryDelay: { _ in .milliseconds(20) })
+        let provider = BonjourDiscoveryProvider(browser: browser, retryDelay: { _ in .milliseconds(20) })
         var events = provider.browse().makeAsyncIterator()
-        async let first = events.next()
+        #expect(await events.next() == .started)
         await eventually { !browser.browsedTypes.isEmpty }
         browser.advertise("Studio Mac")
-        #expect(await first == .results([]))
+        #expect(await events.next() == .results([]))
         await eventually { browser.resolveRequests.count >= 3 }
         browser.answer("Studio Mac", with: BonjourAddress(host: "Studio-Mac.local", port: 5900))
         #expect(await events.next() == .results([DiscoveredComputer(name: "Studio Mac", host: "Studio-Mac.local", port: 5900, backendID: BackendID.appleScreenSharing)]))
@@ -220,12 +337,98 @@ private final class SteppedClock: AppClock {
     @Test func aDeniedPermissionIsReportedAndEndsTheStream() async throws {
         let browser = ScriptedBrowser()
         var events = BonjourDiscoveryProvider(browser: browser).browse().makeAsyncIterator()
+        #expect(await events.next() == .started)
+        await eventually { !browser.browsedTypes.isEmpty }
+        browser.send(.permissionDenied)
+        #expect(await events.next() == .permissionDenied)
+        #expect(await events.next() == nil)
+        await eventually { browser.isStopped }
+    }
+
+    /// The browser itself says nothing in any of these cases.
+    @Test(arguments: [BonjourAccess.allowed, .unknown, .refused]) func thePersonsAnswerIsReportedWhenItComes(answer: BonjourAccess) async throws {
+        let browser = ScriptedBrowser()
+        browser.decide(nil)
+        let (told, tell) = AsyncStream<DiscoveryEvent?>.makeStream()
+        let consumer = Task {
+            for await event in BonjourDiscoveryProvider(browser: browser).browse() { tell.yield(event) }
+            tell.yield(nil)
+        }
+        defer { consumer.cancel() }
+        await eventually { browser.isAsked && browser.browsedTypes.count == 1 }
+        browser.decide(answer)
+        var events = told.makeAsyncIterator()
+        #expect(await events.next() == .some(answer == .refused ? .permissionDenied : .started))
+        if answer == .refused { #expect(await events.next() == .some(nil)) }
+        #expect(browser.isStopped == (answer == .refused))
+    }
+
+    @Test(.timeLimit(.minutes(1))) func browsingRefusedWhileTheSystemAsksStartsAgainOnceItIsAllowed() async throws {
+        let browser = ScriptedBrowser(addresses: addresses)
+        browser.decide(nil)
+        var events = BonjourDiscoveryProvider(browser: browser).browse().makeAsyncIterator()
         async let first = events.next()
         await eventually { !browser.browsedTypes.isEmpty }
         browser.send(.permissionDenied)
         #expect(await first == .permissionDenied)
+        #expect(browser.browsedTypes.count == 1)
+        browser.decide(.allowed)
+        #expect(await events.next() == .started)
+        await eventually { browser.browsedTypes.count == 2 }
+        browser.advertise("Studio Mac")
+        var last = await events.next()
+        if last == .results([]) { last = await events.next() }
+        #expect(last == .results([DiscoveredComputer(name: "Studio Mac", host: "Studio-Mac.local", port: 5900, backendID: BackendID.appleScreenSharing)]))
+        // From now on a denial is the system's last word.
+        browser.send(.permissionDenied)
+        #expect(await events.next() == .permissionDenied)
         #expect(await events.next() == nil)
-        await eventually { browser.isStopped }
+    }
+
+    /// The system may never say whether the app has access; a machine that answers does.
+    @Test(.timeLimit(.minutes(1))) func aMachineThatAnswersShowsThatAccessIsOn() async throws {
+        let browser = ScriptedBrowser(addresses: addresses)
+        browser.decide(nil)
+        var events = BonjourDiscoveryProvider(browser: browser).browse().makeAsyncIterator()
+        async let first = events.next()
+        await eventually { browser.isAsked && !browser.browsedTypes.isEmpty }
+        browser.advertise("Studio Mac")
+        #expect(await first == .results([]))
+        #expect(await events.next() == .started)
+        #expect(await events.next() == .results([DiscoveredComputer(name: "Studio Mac", host: "Studio-Mac.local", port: 5900, backendID: BackendID.appleScreenSharing)]))
+    }
+
+    /// A machine seen before the system refused browsing answers only then: there may be others.
+    @Test(.timeLimit(.minutes(1))) func browsingStartsAgainWhenAMachineAnswersAfterItWasRefused() async throws {
+        let browser = ScriptedBrowser()
+        browser.decide(nil)
+        var events = BonjourDiscoveryProvider(browser: browser, retryDelay: { _ in .milliseconds(20) }).browse().makeAsyncIterator()
+        async let first = events.next()
+        await eventually { browser.isAsked && !browser.browsedTypes.isEmpty }
+        browser.advertise("Studio Mac")
+        #expect(await first == .results([]))
+        browser.send(.permissionDenied)
+        #expect(await events.next() == .permissionDenied)
+        browser.answer("Studio Mac", with: BonjourAddress(host: "Studio-Mac.local", port: 5900))
+        #expect(await events.next() == .started)
+        await eventually { browser.browsedTypes.count == 2 }
+    }
+
+    /// Each machine that answers is an event of its own, and the consumer may be busy meanwhile.
+    @Test(.timeLimit(.minutes(1))) func theStartIsNotLostOnANetworkWithManyMachines() async throws {
+        let names = (1...40).map { "Mac \($0)" }
+        let browser = ScriptedBrowser(addresses: Dictionary(uniqueKeysWithValues: names.map { ($0, BonjourAddress(host: "\($0).local", port: 5900)) }))
+        browser.decide(nil)
+        var events = BonjourDiscoveryProvider(browser: browser).browse().makeAsyncIterator()
+        async let first = events.next()
+        await eventually { browser.isAsked && !browser.browsedTypes.isEmpty }
+        browser.send(.services([]))
+        #expect(await first == .results([]))
+        browser.send(.services(Set(names.map { BonjourService(name: $0, type: "_rfb._tcp", domain: "local.") })))
+        await eventually { browser.resolveRequests.count == names.count }
+        // Nothing tells from outside when the provider has passed all of them on.
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(await events.next() == .started)
     }
 
     @Test func aBrowserThatFailsLeavesNothingListed() async throws {
@@ -294,9 +497,14 @@ private final class SteppedClock: AppClock {
 
     @MainActor
     private func library(_ browser: ScriptedBrowser, clock: any AppClock, defaults: UserDefaults? = nil) throws -> LibraryModel {
+        try library(BonjourDiscoveryProvider(browser: browser), clock: clock, defaults: defaults)
+    }
+
+    @MainActor
+    private func library(_ discovery: any DiscoveryProvider, clock: any AppClock, defaults: UserDefaults? = nil) throws -> LibraryModel {
         LibraryModel(
             repository: ComputerRepository(container: try ComputerRepository.makeContainer(inMemory: true)),
-            secrets: InMemorySecretStore(), discovery: BonjourDiscoveryProvider(browser: browser), clock: clock, defaults: defaults
+            secrets: InMemorySecretStore(), discovery: discovery, clock: clock, defaults: defaults
         )
     }
 
@@ -630,10 +838,188 @@ private final class SteppedClock: AppClock {
         #expect(library.discovered.map(\.host) == ["Studio-Mac.local"])
     }
 
+    /// What can happen around the system's question. Time passes in between, as much as the person likes.
+    enum Turn: String, CaseIterable, Sendable {
+        case refusedForNow, refused, allowed, left, cameBack
+    }
+
+    /// Every order in which a search can be refused early or not, the app can leave and come back, and the
+    /// person can allow access. After a refusal for good, the library learns of it when the app comes back.
+    static let ordersOfEvents: [[Turn]] = {
+        var orders: [[Turn]] = []
+        func extend(_ order: [Turn]) {
+            let isAway = order.last { $0 == .left || $0 == .cameBack } == .left
+            if let allowed = order.firstIndex(of: .allowed), !isAway,
+               !order.contains(.refused) || order[allowed...].contains(.cameBack) { orders.append(order) }
+            guard order.count < 6 else { return }
+            for turn in Turn.allCases {
+                let fits = switch turn {
+                case .refusedForNow, .refused: !order.contains { [.refusedForNow, .refused, .allowed].contains($0) }
+                case .allowed: !order.contains(.allowed)
+                case .left: !isAway
+                case .cameBack: isAway
+                }
+                if fits { extend(order + [turn]) }
+            }
+        }
+        extend([])
+        return orders
+    }()
+
+    @MainActor
+    @Test(arguments: ordersOfEvents) func allowingAccessFindsComputersInWhateverOrderThingsHappen(order: [Turn]) async throws {
+        let discovery = GuardedDiscovery()
+        let clock = SteppedClock()
+        let library = try library(discovery, clock: clock)
+        defer { library.stopDiscovery() }
+        var outcomes: [LibraryModel.SearchOutcome] = []
+        library.onOutcome = { outcomes.append($0) }
+        library.appIsInFront(true)
+        library.startDiscovery()
+        #expect(library.isWaitingForAccess)
+        var (isAway, wasRefused) = (false, false)
+        /// The library knows all that the network has said: a Mac answers sooner than a search ends.
+        func isUpToDate() -> Bool {
+            if !library.isRunning || clock.isWaiting(for: questionTime) { return true }
+            // Refused while the app is away, a search starts over only on return.
+            guard discovery.isBrowsed else { return isAway && wasRefused }
+            return !discovery.isAllowed || discovery.hasBeenHeard
+        }
+        for turn in order {
+            try await waitUntil { isUpToDate() }
+            await clock.passALongTime()
+            switch turn {
+            case .refusedForNow:
+                discovery.decide(.refusedForNow)
+            case .refused:
+                wasRefused = true
+                discovery.decide(.refused)
+            case .allowed:
+                discovery.decide(.allowed)
+            case .left, .cameBack:
+                isAway = turn == .left
+                library.appIsInFront(!isAway)
+            }
+        }
+        try await waitUntil { isUpToDate() }
+        try await waitUntil {
+            await clock.passALongTime()
+            return !library.isRunning
+        }
+        #expect(!discovery.isBrowsed)
+        #expect(!library.isWaitingForAccess)
+        #expect(library.discoveryState == .searched)
+        #expect(library.discovered == [GuardedDiscovery.mac])
+        #expect(outcomes.last == .found(1))
+        #expect(!outcomes.contains(.found(0)), "nothing is known to be missing while the system asks")
+    }
+
+    @MainActor
+    @Test func aSearchGetsItsTimeOnceTheSystemAllowsIt() async throws {
+        let browser = ScriptedBrowser(addresses: addresses)
+        browser.decide(nil)
+        let clock = SteppedClock()
+        let library = try library(browser, clock: clock)
+        defer { library.stopDiscovery() }
+        library.startDiscovery()
+        try await waitUntil { browser.browsedTypes.count == 1 }
+        await clock.passALongTime()
+        #expect(library.discoveryState == .searching)
+        #expect(!browser.isStopped)
+        // The settings apply as at any other time.
+        library.searchesContinuously = true
+        library.searchesContinuously = false
+        await clock.passALongTime()
+        #expect(!browser.isStopped)
+        browser.decide(.allowed)
+        try await clock.pass(firstAnswersTime)
+        try await waitUntil { library.discoveryState == .searched }
+        #expect(!browser.isStopped)
+        try await clock.pass(searchTime)
+        try await waitUntil { browser.isStopped }
+        #expect(browser.browsedTypes.count == 1)
+    }
+
+    /// The failure comes before the system's answer each time, and the search ends all the same.
+    @MainActor
+    @Test func aSearchWhoseBrowsingAlwaysFailsEnds() async throws {
+        let browser = ScriptedBrowser()
+        browser.decide(nil)
+        browser.failAtOnce()
+        let clock = SteppedClock()
+        let library = try library(BonjourDiscoveryProvider(browser: browser, retryDelay: { _ in .milliseconds(5) }), clock: clock)
+        defer { library.stopDiscovery() }
+        var outcomes: [LibraryModel.SearchOutcome] = []
+        library.onOutcome = { outcomes.append($0) }
+        library.startDiscovery()
+        try await waitUntil { browser.browsedTypes.count >= 4 }
+        #expect(library.discoveryState == .searching)
+        browser.decide(.allowed)
+        try await clock.pass(firstAnswersTime)
+        try await waitUntil { library.discoveryState == .searched }
+        try await clock.pass(searchTime)
+        try await waitUntil { !library.isRunning }
+        #expect(outcomes == [.found(0)])
+    }
+
+    @MainActor
+    @Test func browsingThatFailsWhileTheSystemAsksIsTriedAgain() async throws {
+        let browser = ScriptedBrowser(addresses: addresses)
+        browser.decide(nil)
+        let library = try library(BonjourDiscoveryProvider(browser: browser, retryDelay: { _ in .milliseconds(5) }), clock: SteppedClock())
+        defer { library.stopDiscovery() }
+        library.startDiscovery()
+        try await waitUntil { browser.browsedTypes.count == 1 }
+        browser.send(.failed("the network went away"))
+        try await waitUntil { browser.browsedTypes.count == 2 }
+        browser.advertise("Studio Mac")
+        try await waitUntil { library.discovered.map(\.host) == ["Studio-Mac.local"] }
+        #expect(browser.browsedTypes.count == 2)
+    }
+
+    /// Allowed within the second that a denial waits: nobody is told that access is off.
+    @MainActor
+    @Test func aDenialThatIsTakenBackAtOnceIsNotShown() async throws {
+        let discovery = GuardedDiscovery()
+        let clock = SteppedClock()
+        let library = try library(discovery, clock: clock)
+        defer { library.stopDiscovery() }
+        var outcomes: [LibraryModel.SearchOutcome] = []
+        library.onOutcome = { outcomes.append($0) }
+        library.startDiscovery()
+        try await waitUntil { discovery.isBrowsed }
+        discovery.decide(.refusedForNow)
+        try await waitUntil { clock.isWaiting(for: questionTime) }
+        discovery.decide(.allowed)
+        try await waitUntil { discovery.hasBeenHeard }
+        await clock.passALongTime()
+        try await waitUntil { library.discoveryState == .searched }
+        #expect(outcomes == [.found(1)])
+    }
+
+    /// Whatever the system says or does not say about access, a computer that answers shows that it is on.
+    @MainActor
+    @Test func aComputerThatAnswersStartsTheTimeOfASearchToo() async throws {
+        let browser = ScriptedBrowser(addresses: addresses)
+        browser.decide(nil)
+        let clock = SteppedClock()
+        let library = try library(browser, clock: clock)
+        defer { library.stopDiscovery() }
+        library.startDiscovery()
+        try await waitUntil { browser.browsedTypes.count == 1 }
+        browser.advertise("Studio Mac")
+        try await clock.pass(firstAnswersTime)
+        try await waitUntil { library.discoveryState == .searched }
+        try await clock.pass(searchTime)
+        try await waitUntil { browser.isStopped }
+        #expect(library.discovered.map(\.host) == ["Studio-Mac.local"])
+    }
+
     /// iOS may refuse the search that makes it ask, before its question is on screen or after.
     @MainActor
     @Test(arguments: [false, true]) func allowingAccessAfterAnEarlyDenialFindsComputers(leavesFirst: Bool) async throws {
         let browser = ScriptedBrowser(addresses: addresses)
+        browser.decide(nil)
         let clock = SteppedClock()
         let library = try library(browser, clock: clock)
         defer { library.stopDiscovery() }
@@ -642,10 +1028,9 @@ private final class SteppedClock: AppClock {
         library.appIsInFront(true)
         library.startDiscovery()
         try await waitUntil { browser.browsedTypes.count == 1 }
-        try await waitUntil { clock.isWaiting(for: firstAnswersTime) }
         if leavesFirst { library.appIsInFront(false) }
-        browser.send(.permissionDenied)
-        try await waitUntil { !clock.isWaiting(for: firstAnswersTime) }
+        browser.decide(.refused)
+        try await waitUntil { browser.isStopped }
         if !leavesFirst {
             library.appIsInFront(false)
             try await clock.pass(questionTime)
@@ -655,6 +1040,7 @@ private final class SteppedClock: AppClock {
             await Task.yield()
             #expect(library.discoveryState == .searching)
         }
+        browser.decide(.allowed)
         library.appIsInFront(true)
         try await waitUntil { browser.browsedTypes.count == 2 }
         #expect(library.discoveryState == .searching)
@@ -668,6 +1054,7 @@ private final class SteppedClock: AppClock {
     @MainActor
     @Test func eachReturnTriesOnceMoreWhileAccessIsOff() async throws {
         let browser = ScriptedBrowser(addresses: addresses)
+        browser.decide(.refused)
         let clock = SteppedClock()
         let library = try library(browser, clock: clock)
         defer { library.stopDiscovery() }
@@ -679,21 +1066,23 @@ private final class SteppedClock: AppClock {
             try await waitUntil { browser.browsedTypes.count == count }
             // The second try has no answer yet when the app leaves again.
             if count != 2 {
-                browser.send(.permissionDenied)
                 try await clock.pass(questionTime)
+                // The denial has counted; the library has been showing one since the first.
+                try await waitUntil { !library.isRunning }
             }
-            try await waitUntil { library.discoveryState == .denied }
+            #expect(library.discoveryState == .denied)
             library.appIsInFront(false)
             #expect(browser.browsedTypes.count == count, "only a return tries again")
+            browser.decide([nil, .refused, .refused, .allowed][count - 1])
             library.appIsInFront(true)
             #expect(library.discoveryState == .denied, "the library stays as it is until there is something else to say")
         }
         #expect(outcomes == [.denied])
-        try await waitUntil { browser.browsedTypes.count == 5 }
-        // Access is on now, and a computer shows that before the first answers have had their time.
+        // Access is on now, which shows before a computer has answered.
+        try await waitUntil { library.discoveryState == .searching }
+        #expect(browser.browsedTypes.count == 5)
         browser.advertise("Studio Mac")
         try await waitUntil { library.discovered.count == 1 }
-        #expect(library.discoveryState == .searching)
         try await clock.pass(firstAnswersTime)
         try await waitUntil { library.discoveryState == .searched }
         #expect(outcomes == [.denied, .found(1)])

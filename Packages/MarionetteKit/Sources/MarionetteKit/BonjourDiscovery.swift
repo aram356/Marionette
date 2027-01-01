@@ -33,8 +33,19 @@ enum BonjourBrowseEvent: Sendable, Hashable {
     case failed(String)
 }
 
+/// What the system says about the app's use of the local network.
+enum BonjourAccess: Sendable, Hashable {
+    case allowed
+    case refused
+    /// The system could not be asked.
+    case unknown
+}
+
 /// What discovery needs from the network. The live one is Network.framework and DNS-SD; tests script one.
 protocol BonjourBrowsing: Sendable {
+    /// Whether the app may use the local network. While the system asks the person, this waits for the
+    /// answer, however long that takes.
+    func access() async -> BonjourAccess
     /// Browses for one service type until the stream is dropped.
     func browse(type: String) -> AsyncStream<BonjourBrowseEvent>
     /// Asks the advertising machine for its host name and the service's port. `nil` if it does not answer.
@@ -55,6 +66,15 @@ enum BonjourMapping {
     static func isPolicyDenied(_ error: NWError) -> Bool {
         if case .dns(let code) = error { return code == DNSServiceErrorType(kDNSServiceErr_PolicyDenied) }
         return false
+    }
+
+    /// What the system's reply to a registration says about access.
+    static func access(for code: DNSServiceErrorType) -> BonjourAccess {
+        switch Int(code) {
+        case kDNSServiceErr_NoError: .allowed
+        case kDNSServiceErr_PolicyDenied: .refused
+        default: .unknown
+        }
     }
 
     /// What a browser's state means for discovery, if anything. A denied local-network permission
@@ -92,8 +112,9 @@ enum BonjourMapping {
 /// Each machine is reported with its `.local` host name and port, which is what a connection needs
 /// and stays valid when its address changes. Nothing touches the network until the stream returned
 /// by ``browse()`` is first iterated, so the Local Network prompt appears when the user looks for
-/// computers and not before. The app's Info.plist must list the service type under
-/// `NSBonjourServices` and explain itself in `NSLocalNetworkUsageDescription`.
+/// computers and not before. The app's Info.plist must list the service type and
+/// ``NetworkBonjourBrowser/accessServiceType`` under `NSBonjourServices`, and explain itself in
+/// `NSLocalNetworkUsageDescription`.
 public struct BonjourDiscoveryProvider: DiscoveryProvider {
     public var serviceType: String
     /// The back end discovered machines are saved with. Screen Sharing by default: its connection
@@ -102,8 +123,9 @@ public struct BonjourDiscoveryProvider: DiscoveryProvider {
     let browser: any BonjourBrowsing
     /// How long to wait before asking an advertised machine for its address again, by attempt
     /// (1 for the first retry). A machine that does not answer at once (one waking from sleep, or
-    /// asked while this app was suspended) is asked again for as long as it is advertised.
-    let resolveRetryDelay: @Sendable (Int) -> Duration
+    /// asked while this app was suspended) is asked again for as long as it is advertised. Browsing that
+    /// fails before the system has said whether the app has access waits as long.
+    let retryDelay: @Sendable (Int) -> Duration
 
     public init(serviceType: String = "_rfb._tcp", backendID: String = BackendID.appleScreenSharing) {
         self.init(browser: NetworkBonjourBrowser(), serviceType: serviceType, backendID: backendID)
@@ -111,16 +133,16 @@ public struct BonjourDiscoveryProvider: DiscoveryProvider {
 
     init(
         browser: any BonjourBrowsing, serviceType: String = "_rfb._tcp", backendID: String = BackendID.appleScreenSharing,
-        resolveRetryDelay: @escaping @Sendable (Int) -> Duration = { .seconds(min(1 << min($0, 5), 30)) }
+        retryDelay: @escaping @Sendable (Int) -> Duration = { .seconds(min(1 << min($0, 5), 30)) }
     ) {
         self.browser = browser
         self.serviceType = serviceType
         self.backendID = backendID
-        self.resolveRetryDelay = resolveRetryDelay
+        self.retryDelay = retryDelay
     }
 
     public func browse() -> AsyncStream<DiscoveryEvent> {
-        let run = Run(browser: browser, serviceType: serviceType, backendID: backendID, resolveRetryDelay: resolveRetryDelay)
+        let run = Run(browser: browser, serviceType: serviceType, backendID: backendID, retryDelay: retryDelay)
         // The run is owned by the stream: dropping the stream, or cancelling its consumer, stops it.
         return AsyncStream(unfolding: { await run.next() }, onCancel: { run.stop() })
     }
@@ -135,14 +157,14 @@ public struct BonjourDiscoveryProvider: DiscoveryProvider {
         private let browser: any BonjourBrowsing
         private let serviceType: String
         private let backendID: String
-        private let resolveRetryDelay: @Sendable (Int) -> Duration
+        private let retryDelay: @Sendable (Int) -> Duration
         private let state = Mutex(State())
 
-        init(browser: any BonjourBrowsing, serviceType: String, backendID: String, resolveRetryDelay: @escaping @Sendable (Int) -> Duration) {
+        init(browser: any BonjourBrowsing, serviceType: String, backendID: String, retryDelay: @escaping @Sendable (Int) -> Duration) {
             self.browser = browser
             self.serviceType = serviceType
             self.backendID = backendID
-            self.resolveRetryDelay = resolveRetryDelay
+            self.retryDelay = retryDelay
         }
 
         deinit {
@@ -169,21 +191,38 @@ public struct BonjourDiscoveryProvider: DiscoveryProvider {
         }
 
         private enum Input: Sendable {
+            case access(BonjourAccess)
             case browse(BonjourBrowseEvent)
+            case browseAgain
             case resolved(BonjourService, BonjourAddress?)
         }
 
         private func start() -> (events: AsyncStream<DiscoveryEvent>, task: Task<Void, Never>) {
-            let (events, output) = AsyncStream<DiscoveryEvent>.makeStream(bufferingPolicy: .bufferingNewest(16))
-            let (browser, serviceType, backendID, retryDelay) = (browser, serviceType, backendID, resolveRetryDelay)
+            let (events, output) = AsyncStream<DiscoveryEvent>.makeStream()
+            let (browser, serviceType, backendID, retryDelay) = (browser, serviceType, backendID, retryDelay)
             let task = Task {
                 defer { output.finish() }
                 await withTaskGroup(of: Void.self) { group in
                     let (inputs, input) = AsyncStream<Input>.makeStream()
-                    group.addTask {
-                        for await event in browser.browse(type: serviceType) { input.yield(.browse(event)) }
-                        input.finish()
+                    // Side by side: a browser says nothing while the system asks the person, nor when it
+                    // is allowed to browse a network without machines.
+                    group.addTask { input.yield(.access(await browser.access())) }
+                    var hasAccess = false
+                    /// The browser has failed or been refused before the system's answer.
+                    var hasStopped = false
+                    var failures = 0
+                    func browse() {
+                        hasStopped = false
+                        group.addTask {
+                            for await event in browser.browse(type: serviceType) { input.yield(.browse(event)) }
+                        }
                     }
+                    func begin() {
+                        hasAccess = true
+                        if hasStopped { browse() }
+                        output.yield(.started)
+                    }
+                    browse()
                     var advertised = Set<BonjourService>()
                     var resolving = Set<BonjourService>()
                     var resolved: [BonjourService: BonjourAddress] = [:]
@@ -206,20 +245,41 @@ public struct BonjourDiscoveryProvider: DiscoveryProvider {
                                 group.addTask { input.yield(.resolved(service, await browser.resolve(service))) }
                             }
                             report()
+                        case .access(let access):
+                            // A machine that has answered settles it.
+                            guard !hasAccess else { continue }
+                            if access == .refused {
+                                output.yield(.permissionDenied)
+                                break loop
+                            }
+                            begin()
                         case .browse(.permissionDenied):
                             output.yield(.permissionDenied)
-                            break loop
+                            if hasAccess { break loop }
+                            hasStopped = true
                         case .browse(.failed):
                             // Nothing can be found any more; say so rather than show stale machines.
+                            advertised = []
                             resolved = [:]
                             report()
-                            break loop
+                            if hasAccess { break loop }
+                            // Ending here would give up the answer that is still to come.
+                            hasStopped = true
+                            failures += 1
+                            let delay = retryDelay(failures)
+                            group.addTask {
+                                try? await Task.sleep(for: delay)
+                                input.yield(.browseAgain)
+                            }
+                        case .browseAgain:
+                            if hasStopped { browse() }
                         case .resolved(let service, let address):
                             guard advertised.contains(service) else {
                                 resolving.remove(service)
                                 continue
                             }
                             if let address {
+                                if !hasAccess { begin() }
                                 resolving.remove(service)
                                 failedResolves[service] = nil
                                 resolved[service] = address
@@ -251,7 +311,25 @@ public struct BonjourDiscoveryProvider: DiscoveryProvider {
 /// Browsing with `NWBrowser`; resolving with DNS-SD, which reports a service's host name and port
 /// without connecting to it.
 struct NetworkBonjourBrowser: BonjourBrowsing {
+    static let accessServiceType = "_marionette._tcp"
     var resolveTimeout: Duration = .seconds(5)
+
+    /// Registers a service that only this device can see, so nothing is sent. The system decides about
+    /// that as it does about browsing, and confirms a registration that it allows.
+    func access() async -> BonjourAccess {
+        await BonjourOperation<BonjourAccess>.answer(onFailure: { BonjourMapping.access(for: $0) }) { reference, context in
+            DNSServiceRegister(
+                &reference, 0, UInt32(kDNSServiceInterfaceIndexLocalOnly), UUID().uuidString, Self.accessServiceType, "local.", nil,
+                UInt16(9).bigEndian, 0, nil,
+                { _, _, code, _, _, _, context in
+                    guard let context else { return }
+                    Unmanaged<BonjourOperation<BonjourAccess>>.fromOpaque(context).takeUnretainedValue()
+                        .finish(BonjourMapping.access(for: code))
+                },
+                context
+            )
+        } ?? .unknown
+    }
 
     func browse(type: String) -> AsyncStream<BonjourBrowseEvent> {
         AsyncStream { continuation in
@@ -270,65 +348,80 @@ struct NetworkBonjourBrowser: BonjourBrowsing {
     }
 
     func resolve(_ service: BonjourService) async -> BonjourAddress? {
-        let resolution = Resolution()
-        let timeout = resolveTimeout
-        return await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                resolution.queue.async { resolution.start(service, timeout: timeout, continuation: continuation) }
-            }
-        } onCancel: {
-            resolution.queue.async { resolution.finish(nil) }
-        }
-    }
-
-    // @unchecked Sendable: every property is only touched on `queue`, where DNS-SD also calls back.
-    private final class Resolution: @unchecked Sendable {
-        let queue = DispatchQueue(label: "llc.turing.Marionette.bonjour.resolve")
-        private var operation: DNSServiceRef?
-        private var continuation: CheckedContinuation<BonjourAddress?, Never>?
-        private var isFinished = false
-
-        func start(_ service: BonjourService, timeout: Duration, continuation: CheckedContinuation<BonjourAddress?, Never>) {
-            guard !isFinished else {
-                continuation.resume(returning: nil)
-                return
-            }
-            self.continuation = continuation
-            // Unretained: the caller keeps this object alive until the continuation resumes, and
-            // `finish` ends the operation before that, after which DNS-SD calls back no more.
-            let context = Unmanaged.passUnretained(self).toOpaque()
-            var operation: DNSServiceRef?
-            let status = DNSServiceResolve(
-                &operation, 0, 0, service.name, service.type, service.domain,
-                { _, _, _, status, _, target, port, _, _, context in
+        await BonjourOperation<BonjourAddress>.answer(within: resolveTimeout) { reference, context in
+            DNSServiceResolve(
+                &reference, 0, 0, service.name, service.type, service.domain,
+                { _, _, _, code, _, target, port, _, _, context in
                     guard let context else { return }
-                    let resolution = Unmanaged<Resolution>.fromOpaque(context).takeUnretainedValue()
-                    guard status == kDNSServiceErr_NoError, let target else {
-                        resolution.finish(nil)
+                    let operation = Unmanaged<BonjourOperation<BonjourAddress>>.fromOpaque(context).takeUnretainedValue()
+                    guard code == kDNSServiceErr_NoError, let target else {
+                        operation.finish(nil)
                         return
                     }
-                    resolution.finish(BonjourAddress(host: BonjourMapping.host(fromTarget: String(cString: target)), port: UInt16(bigEndian: port)))
+                    operation.finish(BonjourAddress(host: BonjourMapping.host(fromTarget: String(cString: target)), port: UInt16(bigEndian: port)))
                 },
                 context
             )
-            guard status == kDNSServiceErr_NoError, let operation else {
-                finish(nil)
-                return
+        }
+    }
+}
+
+/// One DNS-SD operation, which its first answer ends.
+// @unchecked Sendable: every property is only touched on `queue`, where DNS-SD also calls back.
+private final class BonjourOperation<Answer: Sendable>: @unchecked Sendable {
+    /// Starts the operation with a callback that hands its answer to ``finish(_:)`` of the object in `context`.
+    typealias Start = @Sendable (_ reference: inout DNSServiceRef?, _ context: UnsafeMutableRawPointer) -> DNSServiceErrorType
+
+    private let queue = DispatchQueue(label: "llc.turing.Marionette.bonjour.operation")
+    private var reference: DNSServiceRef?
+    private var continuation: CheckedContinuation<Answer?, Never>?
+    private var isFinished = false
+
+    /// The answer; `nil` if its time is up or the task is cancelled, and what `onFailure` makes of the
+    /// error if the operation cannot start.
+    static func answer(
+        within timeout: Duration? = nil, onFailure: @escaping @Sendable (DNSServiceErrorType) -> Answer? = { _ in nil },
+        _ start: @escaping Start
+    ) async -> Answer? {
+        let operation = BonjourOperation()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                operation.queue.async { operation.begin(start, timeout: timeout, onFailure: onFailure, continuation: continuation) }
             }
-            self.operation = operation
-            DNSServiceSetDispatchQueue(operation, queue)
+        } onCancel: {
+            operation.queue.async { operation.finish(nil) }
+        }
+    }
+
+    private func begin(
+        _ start: Start, timeout: Duration?, onFailure: (DNSServiceErrorType) -> Answer?, continuation: CheckedContinuation<Answer?, Never>
+    ) {
+        guard !isFinished else {
+            continuation.resume(returning: nil)
+            return
+        }
+        self.continuation = continuation
+        // Unretained: the caller keeps this object alive until the continuation resumes, and
+        // `finish` ends the operation before that, after which DNS-SD calls back no more.
+        var code = start(&reference, Unmanaged.passUnretained(self).toOpaque())
+        if code == kDNSServiceErr_NoError { code = DNSServiceSetDispatchQueue(reference, queue) }
+        guard code == kDNSServiceErr_NoError else {
+            finish(onFailure(code))
+            return
+        }
+        if let timeout {
             queue.asyncAfter(deadline: .now() + .milliseconds(Int(timeout.components.seconds * 1000))) { self.finish(nil) }
         }
+    }
 
-        func finish(_ address: BonjourAddress?) {
-            guard !isFinished else { return }
-            isFinished = true
-            if let operation {
-                DNSServiceRefDeallocate(operation)
-                self.operation = nil
-            }
-            continuation?.resume(returning: address)
-            continuation = nil
+    func finish(_ answer: Answer?) {
+        guard !isFinished else { return }
+        isFinished = true
+        if let reference {
+            DNSServiceRefDeallocate(reference)
+            self.reference = nil
         }
+        continuation?.resume(returning: answer)
+        continuation = nil
     }
 }

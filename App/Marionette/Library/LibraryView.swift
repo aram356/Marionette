@@ -294,7 +294,7 @@ struct LibraryView: View {
             // Progress shows in the content: a spinner in place of the button leaves the strip that
             // the bar's buttons stand in on the outer display of an iPhone Duo.
             Button("Refresh", systemImage: "arrow.clockwise") { library.startDiscovery() }
-                .disabled(isSearching)
+                .disabled(isSearching && !library.isWaitingForAccess)
                 .accessibilityIdentifier("refresh")
         }
         ToolbarItem(placement: .topBarTrailing) {

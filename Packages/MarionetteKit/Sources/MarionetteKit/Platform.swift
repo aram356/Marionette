@@ -354,9 +354,13 @@ public struct DiscoveredComputer: Sendable, Hashable, Identifiable {
 }
 
 public enum DiscoveryEvent: Sendable, Hashable {
+    /// The system lets the app look. Comes before the first computer, and while the system asks the
+    /// person it has not come yet.
+    case started
     /// The complete current set of results; replaces the previous one.
     case results([DiscoveredComputer])
-    /// The app may not use the local network. Terminal.
+    /// The app may not use the local network. Ends the stream, unless the system still waits for the
+    /// person's answer: ``started`` follows then if they allow it.
     case permissionDenied
 }
 
@@ -393,6 +397,7 @@ public struct SimulatedDiscoveryProvider: DiscoveryProvider {
     public func browse() -> AsyncStream<DiscoveryEvent> {
         let (computers, delay, denies) = (computers, delay, deniesPermission)
         return AsyncStream { continuation in
+            if !denies { continuation.yield(.started) }
             let task = Task {
                 try? await Task.sleep(for: delay)
                 guard !Task.isCancelled else { return }

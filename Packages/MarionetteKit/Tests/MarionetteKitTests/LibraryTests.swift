@@ -452,6 +452,7 @@ import Testing
         #expect(environment.library.isEmpty)
         for name in ["Search 1", "Search 2"] {
             var events = environment.discovery.browse().makeAsyncIterator()
+            #expect(await events.next() == .started)
             guard case .results(let found) = await events.next() else {
                 Issue.record("\(name) reported no computers")
                 return
