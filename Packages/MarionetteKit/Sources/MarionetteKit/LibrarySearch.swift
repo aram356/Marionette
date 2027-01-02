@@ -28,8 +28,8 @@ struct LibrarySearch: Sendable {
     enum Wait: Sendable, Hashable, CaseIterable {
         /// For the first answers. Machines that are awake answer well within it.
         case firstAnswers
-        /// For those that were listed when a search was paused, which then resumes unseen: one that is
-        /// slow to answer, or a network that is just coming back, must not take them off the list.
+        /// For those that are listed when looking starts over unseen, after a pause or a failure: one that
+        /// is slow to answer, or a network that is just coming back, must not take them off the list.
         /// ``BonjourDiscoveryProvider`` gives a machine 5 s to say where it is and asks again 2 s later;
         /// this leaves time for the second answer.
         case answersAgain
@@ -108,9 +108,12 @@ struct LibrarySearch: Sendable {
         case .covered(let isCovered):
             self.isCovered = isCovered
         case .discovery(.started):
-            isRefused = false
-            let resumesUnseen = state == .searched && !computers.isEmpty
-            effects += cancel(.question) + start(resumesUnseen ? .answersAgain : .firstAnswers)
+            (isSettled, isRefused, reported) = (false, false, [])
+            effects += cancel(.question)
+            // Browsing that fails time and again must not put the end off.
+            if waits.isDisjoint(with: [.firstAnswers, .answersAgain]) {
+                effects += start(hasListedUnseen ? .answersAgain : .firstAnswers)
+            }
         case .discovery(.results(let computers)):
             reported = computers
             self.computers = isSettled ? computers : Self.merging(computers, into: self.computers)
@@ -148,11 +151,15 @@ struct LibrarySearch: Sendable {
         state = .searching
     }
 
-    /// Leaves ``state`` and ``computers`` as they are, so that nothing blinks.
+    /// Leaves ``state`` and ``computers`` as they are, so that nothing blinks. The system may never say that
+    /// the app may look, and those that are listed must not stay for that.
     private mutating func browse() -> [Effect] {
         (isSettled, isRefused, reported) = (false, false, [])
-        return cancelWaits() + [.browse]
+        return cancelWaits() + [.browse] + (hasListedUnseen ? start(.answersAgain) : [])
     }
+
+    /// Computers are listed, and nothing says that the library looks for them again.
+    private var hasListedUnseen: Bool { state == .searched && !computers.isEmpty }
 
     private mutating func start(_ wait: Wait) -> [Effect] {
         waits.insert(wait)

@@ -355,7 +355,8 @@ public struct DiscoveredComputer: Sendable, Hashable, Identifiable {
 
 public enum DiscoveryEvent: Sendable, Hashable {
     /// The system lets the app look. Comes before the first computer, and while the system asks the
-    /// person it has not come yet.
+    /// person it has not come yet. Comes again when looking had to start over: the computers from before
+    /// do not count any more, and those that are still there are reported again.
     case started
     /// The complete current set of results; replaces the previous one.
     case results([DiscoveredComputer])

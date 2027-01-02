@@ -11,6 +11,8 @@ private struct Library {
     /// How often browsing began.
     private(set) var browses = 0
     private(set) var waits: Set<LibrarySearch.Wait> = []
+    /// How often a wait began.
+    private(set) var starts = 0
     private(set) var announced: [LibraryModel.SearchOutcome] = []
 
     init(isShown: Bool = true) {
@@ -27,7 +29,7 @@ private struct Library {
                 switch effect {
                 case .browse: (isBrowsing, browses) = (true, browses + 1)
                 case .stopBrowsing: isBrowsing = false
-                case .start(let wait): waits.insert(wait)
+                case .start(let wait): (starts, _) = (starts + 1, waits.insert(wait))
                 case .cancel(let wait): waits.remove(wait)
                 case .announce(let outcome): announced.append(outcome)
                 }
@@ -82,10 +84,14 @@ private let inFront = LibrarySearch.Event.becameActive(searchesAtLaunch: false)
         #expect(library.isBrowsing && library.browses == 2)
         // What was there stays until it has had its time to answer, and nothing else shows.
         #expect(library.state == .searched && library.names == ["A", "B"])
+        #expect(library.waits == [.answersAgain] && library.starts == 2)
+        // Nobody has answered yet, and the system has not said that the app may look.
+        library.hear()
+        #expect(library.names == ["A", "B"])
         library.handle(.discovery(.started))
-        #expect(library.waits == [.answersAgain])
         library.hear("B")
         #expect(library.state == .searched && library.names == ["A", "B"])
+        #expect(library.waits == [.answersAgain] && library.starts == 2, "their time has been running since the library is back")
         library.handle(.timeIsUp(.answersAgain))
         #expect(library.names == ["B"])
     }
@@ -98,6 +104,34 @@ private let inFront = LibrarySearch.Event.becameActive(searchesAtLaunch: false)
         var library = settled()
         library.handle(.covered(true), .covered(false), .discovery(.started))
         #expect(library.waits == [.firstAnswers])
+    }
+
+    @Test func thoseWhoWereThereDoNotStayForASystemThatNeverAnswers() {
+        var library = settled("A")
+        library.handle(.covered(true), .covered(false), .timeIsUp(.answersAgain))
+        #expect(library.names.isEmpty && library.state == .searched)
+    }
+
+    /// The browser is silent on a network without machines, so nothing else takes them off the list.
+    @Test func thoseWhoLeftDuringAFailureLeaveTheList() {
+        var library = settled("A", "B")
+        library.handle(.discovery(.started))
+        #expect(library.names == ["A", "B"] && library.state == .searched && library.waits == [.answersAgain])
+        library.hear("B")
+        // It fails again and again.
+        library.handle(.discovery(.started), .discovery(.started))
+        #expect(library.names == ["A", "B"] && library.starts == 2, "that does not put the end off")
+        library.handle(.timeIsUp(.answersAgain))
+        #expect(library.names.isEmpty && library.state == .searched)
+        library.hear("B")
+        #expect(library.names == ["B"])
+        #expect(library.announced == [.found(2)], "one that comes or goes is not announced")
+    }
+
+    @Test func aFirstSearchThatFailsAgainAndAgainEnds() {
+        var library = Library()
+        library.handle(inFront, .asked, .discovery(.started), .discovery(.started))
+        #expect(library.waits == [.firstAnswers] && library.starts == 1)
     }
 
     @Test func aSearchResumesOnlyWhenNothingIsInTheWay() {
@@ -206,7 +240,8 @@ private let inFront = LibrarySearch.Event.becameActive(searchesAtLaunch: false)
         library.handle(.resignedActive)
         #expect(library.waits.isEmpty)
         library.handle(.discovery(.permissionDenied))
-        #expect(library.waits.isEmpty, "it is still up")
+        library.hear()
+        #expect(library.waits.isEmpty && library.names == ["A"], "it is still up")
         library.handle(inFront)
         #expect(library.browses == 2, "it has been answered")
         library.handle(.discovery(.permissionDenied), .timeIsUp(.question))
@@ -381,7 +416,7 @@ private let inFront = LibrarySearch.Event.becameActive(searchesAtLaunch: false)
             for _ in 0..<30 {
                 let announced = world.library.announced.count
                 let wasDenied = world.library.state == .denied
-                let step = Int.random(in: 0..<12, using: &random)
+                let step = Int.random(in: 0..<13, using: &random)
                 switch step {
                 case 0:
                     world.hasAsked = true
@@ -402,6 +437,9 @@ private let inFront = LibrarySearch.Event.becameActive(searchesAtLaunch: false)
                     world.access = [.allowed, .refused].randomElement(using: &random)!
                 case 6:
                     world.macs.formSymmetricDifference([["A", "B", "C"].randomElement(using: &random)!])
+                case 8 where world.library.isBrowsing && world.access == .allowed:
+                    // Browsing failed. The provider starts over.
+                    (world.isStarted, world.told) = (false, nil)
                 case 7 where !world.library.waits.isEmpty:
                     world.handle(.timeIsUp(world.library.waits.randomElement(using: &random)!))
                 default:
