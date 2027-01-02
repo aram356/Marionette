@@ -286,14 +286,14 @@ What the spec implies and no test in `1b25740` exercises, most likely first. Tas
 
 What has been run, on which commit and with what result, is in the pull request.
 
-- [ ] **Step 1: The project review** (`.agents/skills/project-review`). Expected: every finding fixed or
+- [x] **Step 1: The project review** (`.agents/skills/project-review`). Expected: every finding fixed or
   answered in the pull request. Run it again if the code changes. The commits up to `66bfcbe` have no
   `Assisted-by` tag and keep that, by the owner's decision not to rewrite the branch. A branch for the
   original project needs the tag on every commit.
-- [ ] **Step 2: All package tests.** Run: `Scripts/test.sh`. Expected: "passed" for every package.
-- [ ] **Step 3: The string catalogues.** Run: `Scripts/sync-string-catalogs.py` after a build. Expected:
+- [x] **Step 2: All package tests.** Run: `Scripts/test.sh`. Expected: "passed" for every package.
+- [x] **Step 3: The string catalogues.** Run: `Scripts/sync-string-catalogs.py` after a build. Expected:
   no changes.
-- [ ] **Step 4: The whole UI suite without a failure.** Run: `Scripts/ui-test.sh`, with no other
+- [x] **Step 4: The whole UI suite without a failure.** Run: `Scripts/ui-test.sh`, with no other
   simulator open and no heavy work on the Mac. Expected: `** TEST EXECUTE SUCCEEDED **` for the iPhone
   and the iPad. Run again if the code changes.
 - [ ] **Step 5: A device.** Remove the app, install it and open it: iOS asks nothing. Tap Search This
