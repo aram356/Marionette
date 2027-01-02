@@ -23,7 +23,7 @@ done; what is left is in Task 9.
 ## Global Constraints
 
 - A search goes on for as long as the library is on screen. Its first answers get 1.5 s from when iOS lets
-  the app look. Browsing that fails is tried again after 2 s, then at growing intervals; what iOS refuses,
+  the app look; when it resumes, those that were listed get 10 s. Browsing that fails is tried again after 2 s, then at growing intervals; what iOS refuses,
   every 2 s. A denial counts after 1 s in front.
 - Search at Startup is off by default. Key: `library.searchesAtLaunch`.
 - `RemoteDesktopCore` does not change.
@@ -253,12 +253,12 @@ What the spec implies and no test in `1b25740` exercises, most likely first. Tas
   - `LibrarySearch.handle(_ event: Event) -> [Effect]`, `.state`, `.computers`, `.awaitsFirstAnswers` and
     `.isWaitingForAccess`
   - on `LibraryModel`, `applicationDidBecomeActive()`, `applicationWillResignActive()`,
-    `applicationDidEnterBackground()` and `sessionCoversLibrary(_ isCovered: Bool)`, in place of
+    `window(_ id: UUID, isOnScreen: Bool)` and `sessionCoversLibrary(_ isCovered: Bool)`, in place of
     `appIsInFront(_:)`, `stopDiscovery()`, `isRunning` and `searchesContinuously`
   - `SessionStore.onPresentedChange: ((Bool) -> Void)?`
 
-- [x] **Step 1: `LibrarySearch`.** The events are: asked, became active, resigned active, entered the
-  background, covered or not, a `DiscoveryEvent`, and the end of a wait. The effects are: browse, stop
+- [x] **Step 1: `LibrarySearch`.** The events are: asked, became active, resigned active, shown or not,
+  covered or not, a `DiscoveryEvent`, and the end of a wait. The effects are: browse, stop
   browsing, start or cancel a wait, announce. `LibrarySearchTests` has a test for each rule in the spec's
   Design, and `whateverHappensTheLibraryEndsUpRight`, which puts 2000 seeded sequences of 30 events
   through it and checks the rules after each event and the result at the end.
@@ -271,11 +271,16 @@ What the spec implies and no test in `1b25740` exercises, most likely first. Tas
   `everyRefreshEnds`, `aSearchWhoseBrowsingAlwaysFailsSaysThatNothingWasFound`, and
   `allowingAccessFindsComputersWhateverHappensMeanwhile`: each of five things iOS may do while it asks, with
   the app leaving the front or not, and no tap but Allow.
-- [x] **Step 4: The app.** `AppLifecycle` passes on the background too. Settings keeps Search at Startup
+- [x] **Step 4: The app.** Each library window says whether it is on screen. Settings keeps Search at Startup
   alone, and the string "Search Continuously" goes. UI tests: `testASearchPausesInTheBackgroundAndResumes`,
   `testASecondLibraryWindowLeavesTheSearchAloneOnIPad`, `testSearchingUnaskedIsOffUntilTurnedOn`.
 - [x] **Step 5: The tests notice broken rules.** In a copy of the package, break one rule of `LibrarySearch`
   or of the provider at a time. Expected: at least one test fails each time.
+- [x] **Step 6: The code review's three findings.** A Mac that is slow to answer stays listed when a search
+  resumes: `thoseWhoWereThereGetASecondChanceToAnswer`. A refusal is tried again after 2 s although
+  browsing that has failed waits for longer: `aRefusalIsTriedAgainSoonAfterManyFailures`. Nothing is
+  browsed while the app shows only another window than the library's:
+  `aSearchGoesOnForAsLongAsOneOfTheWindowsIsOnScreen`, `aSearchAtLaunchStartsWhenTheLibraryIsThereToBeSeen`.
 
 ### Task 9: Verification
 
