@@ -211,7 +211,8 @@ private final class SteppedClock: AppClock {
     }
 }
 
-@Suite struct BonjourDiscoveryProviderTests {
+/// Many of these wait for the next event of a stream, which a broken provider might never send.
+@Suite(.timeLimit(.minutes(1))) struct BonjourDiscoveryProviderTests {
     private let addresses = [
         "Studio Mac": BonjourAddress(host: "Studio-Mac.local", port: 5900),
         "Build Server": BonjourAddress(host: "build.local", port: 5901),
@@ -289,7 +290,7 @@ private final class SteppedClock: AppClock {
     }
 
     /// Whether the system refuses the registration as well, or only the browsing.
-    @Test(.timeLimit(.minutes(1)), arguments: [BonjourAccess.refused, .allowed])
+    @Test(arguments: [BonjourAccess.refused, .allowed])
     func aRefusalIsReportedAndTriedAgainUntilTheAppMayLook(access: BonjourAccess) async throws {
         let browser = ScriptedBrowser(addresses: addresses)
         browser.decide(access)
@@ -300,7 +301,9 @@ private final class SteppedClock: AppClock {
             switch await events.next() {
             case .permissionDenied: refusals += 1
             case .started: #expect(access == .allowed)
-            case let other: Issue.record("unexpected: \(String(describing: other))")
+            case let other:
+                Issue.record("unexpected: \(String(describing: other))")
+                return
             }
         }
         browser.decide(.allowed)
@@ -311,7 +314,7 @@ private final class SteppedClock: AppClock {
     }
 
     /// Browsing says nothing then, so the registration has to be tried again as well.
-    @Test(.timeLimit(.minutes(1))) func accessIsNoticedOnANetworkWithoutMachinesToo() async throws {
+    @Test func accessIsNoticedOnANetworkWithoutMachinesToo() async throws {
         let browser = ScriptedBrowser()
         browser.decide(.refused)
         browser.replyAtOnce(.permissionDenied)
@@ -326,7 +329,7 @@ private final class SteppedClock: AppClock {
 
     /// Browsing and the registration are both refused each time. Were each to be followed by a try of its
     /// own, there would soon be any number of them.
-    @Test(.timeLimit(.minutes(1)), arguments: [false, true]) func thereIsOneTryAtATime(theFirstIsSooner: Bool) async throws {
+    @Test(arguments: [false, true]) func thereIsOneTryAtATime(theFirstIsSooner: Bool) async throws {
         let browser = ScriptedBrowser()
         browser.decide(.refused)
         browser.replyAtOnce(.permissionDenied)
@@ -348,7 +351,7 @@ private final class SteppedClock: AppClock {
     }
 
     /// Of browsing and the question about access, what goes on is left alone.
-    @Test(.timeLimit(.minutes(1)), arguments: [false, true]) func aTryRepeatsOnlyWhatIsOver(isBrowsingRefused: Bool) async throws {
+    @Test(arguments: [false, true]) func aTryRepeatsOnlyWhatIsOver(isBrowsingRefused: Bool) async throws {
         let browser = ScriptedBrowser()
         browser.decide(isBrowsingRefused ? nil : .refused)
         browser.replyAtOnce(isBrowsingRefused ? .permissionDenied : nil)
@@ -362,7 +365,7 @@ private final class SteppedClock: AppClock {
     }
 
     /// Access is switched off during a search, and stays off.
-    @Test(.timeLimit(.minutes(1))) func nothingSaysThatTheAppMayLookOnceItMayNot() async throws {
+    @Test func nothingSaysThatTheAppMayLookOnceItMayNot() async throws {
         let browser = ScriptedBrowser()
         var events = BonjourDiscoveryProvider(browser: browser, retryDelay: { _ in .milliseconds(5) }).browse().makeAsyncIterator()
         #expect(await events.next() == .started)
@@ -373,7 +376,7 @@ private final class SteppedClock: AppClock {
         for _ in 0..<6 { #expect(await events.next() == .permissionDenied) }
     }
 
-    @Test(.timeLimit(.minutes(1))) func triesKeepTheirPaceHoweverManyFail() async throws {
+    @Test func triesKeepTheirPaceHoweverManyFail() async throws {
         let browser = ScriptedBrowser()
         browser.replyAtOnce(.failed("there is no network"))
         let consumer = Task {
@@ -401,7 +404,7 @@ private final class SteppedClock: AppClock {
         #expect(browser.isBrowsed)
     }
 
-    @Test(.timeLimit(.minutes(1))) func browsingRefusedWhileTheSystemAsksStartsAgainOnceItIsAllowed() async throws {
+    @Test func browsingRefusedWhileTheSystemAsksStartsAgainOnceItIsAllowed() async throws {
         let browser = ScriptedBrowser(addresses: addresses)
         browser.decide(nil)
         var events = BonjourDiscoveryProvider(browser: browser).browse().makeAsyncIterator()
@@ -420,7 +423,7 @@ private final class SteppedClock: AppClock {
     }
 
     /// Access is switched off during a search, and on again.
-    @Test(.timeLimit(.minutes(1))) func machinesAreReportedAgainAfterARefusal() async throws {
+    @Test func machinesAreReportedAgainAfterARefusal() async throws {
         let browser = ScriptedBrowser(addresses: addresses)
         browser.replyAtOnce(.services([BonjourService(name: "Studio Mac", type: "_rfb._tcp", domain: "local.")]))
         var events = BonjourDiscoveryProvider(browser: browser, retryDelay: { _ in .milliseconds(5) }).browse().makeAsyncIterator()
@@ -434,7 +437,7 @@ private final class SteppedClock: AppClock {
     }
 
     /// The system may never say whether the app has access; a machine that answers does.
-    @Test(.timeLimit(.minutes(1))) func aMachineThatAnswersShowsThatAccessIsOn() async throws {
+    @Test func aMachineThatAnswersShowsThatAccessIsOn() async throws {
         let browser = ScriptedBrowser(addresses: addresses)
         browser.decide(nil)
         var events = BonjourDiscoveryProvider(browser: browser).browse().makeAsyncIterator()
@@ -447,7 +450,7 @@ private final class SteppedClock: AppClock {
     }
 
     /// After a refusal too.
-    @Test(.timeLimit(.minutes(1))) func aMachineThatAnswersLaterShowsThatAccessIsOn() async throws {
+    @Test func aMachineThatAnswersLaterShowsThatAccessIsOn() async throws {
         let browser = ScriptedBrowser(addresses: addresses)
         browser.decide(nil)
         browser.replyAtOnce(.permissionDenied)
@@ -461,7 +464,7 @@ private final class SteppedClock: AppClock {
     }
 
     /// Each machine that answers is an event of its own, and the consumer may be busy meanwhile.
-    @Test(.timeLimit(.minutes(1))) func theStartIsNotLostOnANetworkWithManyMachines() async throws {
+    @Test func theStartIsNotLostOnANetworkWithManyMachines() async throws {
         let names = (1...40).map { "Mac \($0)" }
         let browser = ScriptedBrowser(addresses: Dictionary(uniqueKeysWithValues: names.map { ($0, BonjourAddress(host: "\($0).local", port: 5900)) }))
         browser.decide(nil)
@@ -478,7 +481,7 @@ private final class SteppedClock: AppClock {
     }
 
     /// A machine can have moved meanwhile, or be awake again after many requests without an answer.
-    @Test(.timeLimit(.minutes(1)), arguments: [BonjourBrowseEvent.permissionDenied, .failed("mDNSResponder is not running")])
+    @Test(arguments: [BonjourBrowseEvent.permissionDenied, .failed("mDNSResponder is not running")])
     func nothingThatWasKnownOutlastsAFailure(failure: BonjourBrowseEvent) async throws {
         let browser = ScriptedBrowser(addresses: addresses)
         browser.replyAtOnce(.services(Set(["Studio Mac", "Mac mini"].map { BonjourService(name: $0, type: "_rfb._tcp", domain: "local.") })))
