@@ -330,7 +330,11 @@ final class SessionFlowTests: XCTestCase {
         app.buttons["discovered-Search 1"].firstMatch.waitToExist()
         XCTAssertFalse(app.buttons["discovered-Search 2"].firstMatch.waitForExistence(timeout: 5), "the search began again")
 
-        app.typeKey("w", modifierFlags: .command)
+        // Simulators lose a hardware key now and then, most often the first after a launch.
+        for _ in 0..<3 where libraries.count == 2 {
+            app.typeKey("w", modifierFlags: .command)
+            _ = libraries.element(boundBy: 1).waitForNonExistence(timeout: 5)
+        }
         expectWindows(1)
         XCUIDevice.shared.press(.home)
         XCTAssertTrue(app.wait(for: .runningBackground, timeout: 20))
