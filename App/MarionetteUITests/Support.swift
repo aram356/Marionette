@@ -30,6 +30,14 @@ extension XCUIApplication {
 
     var remoteDisplay: XCUIElement { element("remote-display") }
 
+    /// Looks for computers on the network, which the library does only when asked, and waits for the
+    /// first answers.
+    func refreshLibrary() {
+        let refresh = buttons["refresh"].firstMatch.waitToExist()
+        refresh.tap()
+        XCTAssertTrue(refresh.wait(for: \.isEnabled, toEqual: true, timeout: 10))
+    }
+
     /// Opens Settings from the library.
     func openSettings() {
         buttons["computer-Studio Mac"].waitToExist()

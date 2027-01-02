@@ -14,6 +14,8 @@ struct MarionetteApp: App {
         WindowGroup(id: "library") {
             RootView(bootstrap: bootstrap) { environment in
                 LibraryView(environment: environment)
+                    .modifier(LibraryWindow(library: environment.library))
+                    .modifier(SecondLibraryWindow(environment: environment))
             }
             // Main window only: an attached monitor belongs to the app, not to a window.
             .modifier(ExternalDisplayAccessory(controller: .shared))
@@ -33,7 +35,7 @@ struct MarionetteApp: App {
 final class Bootstrap {
     private(set) var environment: AppEnvironment?
     private var isStarted = false
-    private var lifecycle: SessionLifecycle?
+    private var lifecycle: AppLifecycle?
     private var donations: Task<Void, Never>?
 
     func start() async {
@@ -50,7 +52,7 @@ final class Bootstrap {
         if !environment.options.allowsSupportPrompts { Tips.hideAllTipsForTesting() }
         try? Tips.configure([.displayFrequency(.immediate)])
         ExternalDisplayController.shared.preferredModeOverride = environment.options.externalDisplayMode
-        lifecycle = SessionLifecycle(sessions: environment.sessions)
+        lifecycle = AppLifecycle(sessions: environment.sessions, library: environment.library)
         donations = Donations.watch { environment.support.setDonated($0) }
         self.environment = environment
         if environment.options.autoConnect {
@@ -59,15 +61,17 @@ final class Bootstrap {
     }
 }
 
-/// Forwards app lifecycle notifications to the open sessions and holds a background grace period
-/// for them.
+/// Forwards app lifecycle notifications to the open sessions and to the library's search, holds a
+/// background grace period for the sessions, and announces what a search came to. All of it is about
+/// the app: a view, and the scene phase it reads, is about one of the app's windows.
 ///
 /// Handled synchronously on the posting thread: drawing has to stop before the system suspends
 /// anything (see ``SessionModel/sceneDidResignActive()``), which SwiftUI's scene phase, delivered
 /// on a later update, cannot promise.
 @MainActor
-private final class SessionLifecycle {
+private final class AppLifecycle {
     private let sessions: SessionStore
+    private let library: LibraryModel
     private var observers: [any NSObjectProtocol] = []
     private var backgroundTask = UIBackgroundTaskIdentifier.invalid
     private var graceTimer: Task<Void, Never>?
@@ -75,14 +79,21 @@ private final class SessionLifecycle {
     private static let gracePeriod = 25.0
     private static let goodbyeTime = 5.0
 
-    init(sessions: SessionStore) {
+    init(sessions: SessionStore, library: LibraryModel) {
         self.sessions = sessions
+        self.library = library
         let center = NotificationCenter.default
-        let handlers: [(Notification.Name, @MainActor (SessionLifecycle) -> Void)] = [
-            (UIApplication.willResignActiveNotification, { $0.sessions.applicationWillResignActive() }),
+        let handlers: [(Notification.Name, @MainActor (AppLifecycle) -> Void)] = [
+            (UIApplication.willResignActiveNotification, {
+                $0.sessions.applicationWillResignActive()
+                $0.library.applicationWillResignActive()
+            }),
             (UIApplication.didEnterBackgroundNotification, { $0.didEnterBackground() }),
             (UIApplication.willEnterForegroundNotification, { $0.willEnterForeground() }),
-            (UIApplication.didBecomeActiveNotification, { $0.sessions.applicationDidBecomeActive() }),
+            (UIApplication.didBecomeActiveNotification, {
+                $0.sessions.applicationDidBecomeActive()
+                $0.library.applicationDidBecomeActive()
+            }),
         ]
         for (name, handler) in handlers {
             observers.append(center.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
@@ -92,6 +103,14 @@ private final class SessionLifecycle {
                 }
             })
         }
+        library.onOutcome = { outcome in
+            // The button that VoiceOver was on may have gone, and what it reads next would cut this off.
+            var announcement = AttributedString(outcome.announcement)
+            announcement.accessibilitySpeechAnnouncementPriority = .high
+            AccessibilityNotification.Announcement(announcement).post()
+        }
+        // The app may have become active while its environment was being made.
+        if UIApplication.shared.applicationState == .active { library.applicationDidBecomeActive() }
     }
 
     /// Keeps the sessions connected (suspended) for a grace period, then ends them cleanly; they
@@ -166,6 +185,34 @@ private struct RootView<Content: View>: View {
             if ProcessInfo.processInfo.arguments.contains("-MarionetteMeasurePasteboard") { await PasteboardMeasurement.run() }
         }
         #endif
+    }
+}
+
+/// Tells the library whether this window of it is on screen.
+private struct LibraryWindow: ViewModifier {
+    let library: LibraryModel
+    @State private var id = UUID()
+    @Environment(\.scenePhase) private var scenePhase
+
+    func body(content: Content) -> some View {
+        content.onChange(of: scenePhase != .background, initial: true) { _, isOnScreen in
+            library.window(id, isOnScreen: isOnScreen)
+        }
+    }
+}
+
+/// Opens another library window while the library searches, for a UI test that asks for it.
+private struct SecondLibraryWindow: ViewModifier {
+    let environment: AppEnvironment
+    @Environment(\.openWindow) private var openWindow
+
+    func body(content: Content) -> some View {
+        content.onChange(of: environment.library.discoveryState) { _, state in
+            // The first answers are in, and the search goes on. One window more is enough.
+            guard environment.options.opensSecondWindow, state == .searched,
+                  UIApplication.shared.connectedScenes.count == 1 else { return }
+            openWindow(id: "library")
+        }
     }
 }
 

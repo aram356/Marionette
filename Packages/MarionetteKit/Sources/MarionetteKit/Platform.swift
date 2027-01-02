@@ -345,12 +345,23 @@ public struct DiscoveredComputer: Sendable, Hashable, Identifiable {
     }
 
     public var id: String { "\(backendID)|\(host)|\(port)" }
+
+    /// The order computers are listed in: by name, as the Finder orders names.
+    static func isListed(_ first: DiscoveredComputer, before second: DiscoveredComputer) -> Bool {
+        let order = first.name.localizedStandardCompare(second.name)
+        return order == .orderedSame ? first.id < second.id : order == .orderedAscending
+    }
 }
 
 public enum DiscoveryEvent: Sendable, Hashable {
+    /// The system lets the app look. Comes before the first computer, and while the system asks the
+    /// person it has not come yet. Comes again when looking had to start over: the computers from before
+    /// do not count any more, and those that are still there are reported again.
+    case started
     /// The complete current set of results; replaces the previous one.
     case results([DiscoveredComputer])
-    /// The app may not use the local network. Terminal.
+    /// The app may not use the local network, or not before the person has answered the system's
+    /// question. ``started`` follows once it may. Until then this can come again with each try.
     case permissionDenied
 }
 
@@ -387,12 +398,12 @@ public struct SimulatedDiscoveryProvider: DiscoveryProvider {
     public func browse() -> AsyncStream<DiscoveryEvent> {
         let (computers, delay, denies) = (computers, delay, deniesPermission)
         return AsyncStream { continuation in
+            if !denies { continuation.yield(.started) }
             let task = Task {
                 try? await Task.sleep(for: delay)
                 guard !Task.isCancelled else { return }
                 if denies {
                     continuation.yield(.permissionDenied)
-                    continuation.finish()
                     return
                 }
                 // Results trickle in, as they do with Bonjour.
@@ -404,6 +415,26 @@ public struct SimulatedDiscoveryProvider: DiscoveryProvider {
             }
             continuation.onTermination = { _ in task.cancel() }
         }
+    }
+}
+
+/// Finds one computer, named after the search that found it ("Search 1", "Search 2", …), so that a
+/// search nobody asked for leaves something to see.
+public final class NumberedDiscoveryProvider: DiscoveryProvider {
+    private let delay: Duration
+    private let searches = Mutex(0)
+
+    public init(delay: Duration) {
+        self.delay = delay
+    }
+
+    public func browse() -> AsyncStream<DiscoveryEvent> {
+        let number = searches.withLock { count in
+            count += 1
+            return count
+        }
+        let computer = DiscoveredComputer(name: "Search \(number)", host: "search-\(number).local", port: 5900, backendID: BackendID.appleScreenSharing)
+        return SimulatedDiscoveryProvider(computers: [computer], delay: delay).browse()
     }
 }
 

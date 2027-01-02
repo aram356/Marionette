@@ -81,7 +81,9 @@ import Testing
     private func makeLibrary(discovery: SimulatedDiscoveryProvider = SimulatedDiscoveryProvider(delay: .milliseconds(5))) throws -> (LibraryModel, InMemorySecretStore) {
         let repository = ComputerRepository(container: try ComputerRepository.makeContainer(inMemory: true))
         let secrets = InMemorySecretStore()
-        return (LibraryModel(repository: repository, secrets: secrets, discovery: discovery, clock: FixedClock()), secrets)
+        let library = LibraryModel(repository: repository, secrets: secrets, discovery: discovery, clock: FixedClock())
+        library.window(UUID(), isOnScreen: true)
+        return (library, secrets)
     }
 
     /// New computers ask for a display shaped like the device; the seeded test computers keep the
@@ -276,9 +278,13 @@ import Testing
         let typed = try #require(await editor.save())
         #expect(library.discovered.count == 2)
         #expect(library.items.first { $0.id == typed.id }?.isOnline == true)
-        library.stopDiscovery()
-        #expect(library.discoveryState == .idle)
-        #expect(library.items.first?.isOnline == false)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aSearchThatFindsNothingEnds() async throws {
+        let (library, _) = try makeLibrary(discovery: SimulatedDiscoveryProvider(computers: [], delay: .milliseconds(5)))
+        await library.refreshDiscovery()
+        #expect(library.discoveryState == .searched)
+        #expect(library.discovered.isEmpty)
     }
 
     @Test func deniedLocalNetworkIsReported() async throws {
@@ -434,7 +440,24 @@ import Testing
         #expect(options.foldOverride == .docked)
         #expect(LaunchOptions(arguments: ["Marionette", "-MarionetteFoldOverride", "sideways"]).foldOverride == nil)
         #expect(LaunchOptions(arguments: ["Marionette", "-MarionetteThumbnails", "/tmp/pictures"]).thumbnailFolder?.path == "/tmp/pictures")
+        #expect(LaunchOptions(arguments: ["Marionette", "-MarionetteSecondWindow"]).opensSecondWindow)
         #expect(LaunchOptions(arguments: ["Marionette"]) == LaunchOptions())
+    }
+
+    @Test func eachNumberedSearchFindsAComputerOfItsOwn() async {
+        let environment = await AppEnvironment.make(
+            arguments: ["Marionette", "-MarionetteUITestMode", "-MarionetteScenario", "numbered-searches"], pasteboard: InMemoryPasteboard()
+        )
+        #expect(environment.library.isEmpty)
+        for name in ["Search 1", "Search 2"] {
+            var events = environment.discovery.browse().makeAsyncIterator()
+            #expect(await events.next() == .started)
+            guard case .results(let found) = await events.next() else {
+                Issue.record("\(name) reported no computers")
+                return
+            }
+            #expect(found.map(\.name) == [name])
+        }
     }
 
     @Test func theSimulatedEnvironmentIsSeededAndConnects() async throws {

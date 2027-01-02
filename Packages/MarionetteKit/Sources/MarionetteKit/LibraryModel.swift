@@ -10,9 +10,21 @@ import RemoteDesktopCore
 @Observable
 public final class LibraryModel {
     public enum DiscoveryState: Sendable, Hashable {
-        /// Not looking (yet).
+        /// Not asked to look (yet).
         case idle
+        /// Asked to look, with the first answers still on their way, or waiting for the person to answer
+        /// the system's question about the local network.
         case searching
+        /// The first answers have had their time. The list follows who comes and goes from now on.
+        case searched
+        /// The app is not allowed to use the local network.
+        case denied
+    }
+
+    /// What a search that the person asked for has come to, for telling those who cannot see it.
+    public enum SearchOutcome: Sendable, Hashable {
+        /// So many computers are on the network, saved ones included.
+        case found(Int)
         /// The app is not allowed to use the local network.
         case denied
     }
@@ -20,7 +32,7 @@ public final class LibraryModel {
     /// A saved computer as the grid shows it.
     public struct Item: Identifiable, Sendable, Hashable {
         public var record: ComputerRecord
-        /// Seen on the network by the current discovery pass.
+        /// Seen on the network by the search.
         public var isOnline: Bool
         /// A session with this computer is open.
         public var isActive: Bool
@@ -30,34 +42,54 @@ public final class LibraryModel {
     }
 
     public private(set) var records: [ComputerRecord] = []
-    public private(set) var discoveryState: DiscoveryState = .idle
-    private var found: [DiscoveredComputer] = []
+    public var discoveryState: DiscoveryState { search.state }
+    /// Called with what a search that the person asked for has come to: once its first answers have had
+    /// their time, and again when that no longer holds, as when the first computer of all turns up.
+    /// Not for each one that comes or goes, and not for a search that started by itself.
+    @ObservationIgnored public var onOutcome: ((SearchOutcome) -> Void)?
+    /// The search starts when the app is launched, once it is in front. Kept between launches, and
+    /// first applies to the next one.
+    public var searchesAtLaunch: Bool {
+        didSet { defaults?.set(searchesAtLaunch, forKey: Self.searchesAtLaunchKey) }
+    }
+    private static let searchesAtLaunchKey = "library.searchesAtLaunch"
 
     private let repository: ComputerRepository
     private let secrets: any SecretStore
     private let discovery: any DiscoveryProvider
     private let clock: any AppClock
     private let owner: OwnerAuthentication
-    private var discoveryTask: Task<Void, Never>?
+    private let defaults: UserDefaults?
+    private var search = LibrarySearch()
+    @ObservationIgnored private var browsing: Task<Void, Never>?
+    @ObservationIgnored private var waits: [LibrarySearch.Wait: Task<Void, Never>] = [:]
+    /// The library's windows that are on screen.
+    @ObservationIgnored private var windows: Set<UUID> = []
+    /// A search waits for the system to let it look. Another one can be started meanwhile, should the
+    /// system never answer.
+    public var isWaitingForAccess: Bool { search.isWaitingForAccess }
     /// Identifiers of computers with an open session; supplied by the session store.
     public var activeComputerIDs: Set<UUID> = []
 
+    /// `defaults` keeps the library's settings; without it they last as long as the model.
     public init(
         repository: ComputerRepository, secrets: any SecretStore, discovery: any DiscoveryProvider, clock: any AppClock,
-        owner: OwnerAuthentication = .simulated
+        owner: OwnerAuthentication = .simulated, defaults: UserDefaults? = nil
     ) {
         self.repository = repository
         self.secrets = secrets
         self.discovery = discovery
         self.clock = clock
         self.owner = owner
+        self.defaults = defaults
+        searchesAtLaunch = defaults?.bool(forKey: Self.searchesAtLaunchKey) ?? false
         reload()
     }
 
     // MARK: Saved computers
 
     public var items: [Item] {
-        let onlineHosts = Set(found.map { $0.host.lowercased() })
+        let onlineHosts = Set(search.computers.map { $0.host.lowercased() })
         return records.map {
             Item(record: $0, isOnline: !onlineHosts.isDisjoint(with: Self.hosts(of: $0)), isActive: activeComputerIDs.contains($0.id))
         }
@@ -142,56 +174,73 @@ public final class LibraryModel {
     /// Machines on the network that are not saved yet.
     public var discovered: [DiscoveredComputer] {
         let savedHosts = Set(records.flatMap(Self.hosts))
-        return found.filter { !savedHosts.contains($0.host.lowercased()) }
+        return search.computers.filter { !savedHosts.contains($0.host.lowercased()) }
     }
 
-    /// Starts looking for machines, if not looking already. The first call makes the system ask for
-    /// Local Network access.
+    /// Looks for machines from scratch, because the person asks for it, and goes on for as long as the
+    /// library is on screen: the first search makes the system ask for Local Network access. What was
+    /// found before stays until the first answers have had their time, so the cards do not blink.
     public func startDiscovery() {
-        guard discoveryTask == nil else { return }
-        discoveryState = .searching
-        discoveryTask = Task { [weak self, discovery, clock] in
-            for await event in discovery.browse() {
-                guard let self, !Task.isCancelled else { return }
-                switch event {
-                case .results(let computers):
-                    self.found = computers
-                case .permissionDenied:
-                    self.found = []
-                    self.discoveryState = .denied
-                    self.discoveryTask = nil
-                    return
-                }
-            }
-            // Browsing stopped by itself (the network went away, or the system dropped it while the
-            // app was in the background). Look again in a moment; until then this task still counts
-            // as the search, so nothing starts a second one.
-            try? await clock.sleep(for: .seconds(2))
-            guard let self, !Task.isCancelled else { return }
-            self.discoveryTask = nil
-            self.startDiscovery()
-        }
+        handle(.asked)
     }
 
-    /// Makes sure a search is running, as when the app comes back to the foreground. One that is
-    /// running is left alone; one that stopped is started again.
-    public func resumeDiscovery() {
-        guard discoveryState != .denied else { return }
-        startDiscovery()
-    }
-
-    /// Looks again from scratch (pull to refresh). Returns once the first answers have had a moment
-    /// to arrive, so the refresh indicator means something.
+    /// Looks again (pull to refresh), and returns once the first answers have had a moment to
+    /// arrive, so the refresh indicator means something.
     public func refreshDiscovery() async {
-        stopDiscovery()
         startDiscovery()
-        try? await clock.sleep(for: .seconds(1.5))
+        for await isAwaited in Observations({ self.search.awaitsFirstAnswers }) where !isAwaited { return }
     }
 
-    public func stopDiscovery() {
-        discoveryTask?.cancel()
-        discoveryTask = nil
-        found = []
-        discoveryState = .idle
+    /// Each window with the library in it says whether it is on screen. While none is, the network is
+    /// left alone: the app can be in front with a window that shows something else.
+    public func window(_ id: UUID, isOnScreen: Bool) {
+        if isOnScreen { windows.insert(id) } else { windows.remove(id) }
+        handle(.shown(!windows.isEmpty))
+    }
+
+    /// Says whether a session covers the library. The network is left alone for as long as it does.
+    public func sessionCoversLibrary(_ isCovered: Bool) {
+        handle(.covered(isCovered))
+    }
+
+    /// The first time, the search of ``searchesAtLaunch`` starts. Later, one that was refused tries
+    /// again: access can have been allowed in Settings.
+    public func applicationDidBecomeActive() {
+        handle(.becameActive(searchesAtLaunch: searchesAtLaunch))
+    }
+
+    /// The system's questions take the app out of front as well, some only for the moment in which they
+    /// are answered (the one about notifications, iOS 27.3 simulator). A search goes on behind them.
+    public func applicationWillResignActive() {
+        handle(.resignedActive)
+    }
+
+    private func handle(_ event: LibrarySearch.Event) {
+        for effect in search.handle(event) {
+            switch effect {
+            case .browse:
+                browsing?.cancel()
+                browsing = Task { [weak self, discovery] in
+                    for await event in discovery.browse() {
+                        guard let self, !Task.isCancelled else { return }
+                        self.handle(.discovery(event))
+                    }
+                }
+            case .stopBrowsing:
+                browsing?.cancel()
+                browsing = nil
+            case .start(let wait):
+                waits[wait]?.cancel()
+                waits[wait] = Task { [weak self, clock] in
+                    try? await clock.sleep(for: wait.duration)
+                    guard let self, !Task.isCancelled else { return }
+                    self.handle(.timeIsUp(wait))
+                }
+            case .cancel(let wait):
+                waits.removeValue(forKey: wait)?.cancel()
+            case .announce(let outcome):
+                onOutcome?(outcome)
+            }
+        }
     }
 }

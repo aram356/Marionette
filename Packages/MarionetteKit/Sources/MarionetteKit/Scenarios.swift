@@ -64,6 +64,8 @@ public struct ScenarioSetup: Sendable {
     public var discoveryDenied = false
     /// What looking for computers on the network finds.
     public var discovered = SimulatedDiscoveryProvider.sampleComputers
+    /// Each search finds a computer named after its number instead; see ``NumberedDiscoveryProvider``.
+    public var numbersSearches = false
     /// Gives the environment a pretend SSH server, so "Sign In over SSH" is offered for files.
     public var providesSSH = false
 
@@ -84,8 +86,8 @@ public enum ScenarioCatalog {
     public static let names = [
         "hp", "standard", "ssh", "vnc", "two-displays", "tone", "empty", "slow", "credentials", "bad-password",
         "host-key", "host-key-changed", "session-select", "keyboard-interactive", "unreachable", "hp-unavailable",
-        "fallback", "unreliable-network", "fit-to-device", "busy", "tunnel-failed", "local-network-denied", "drop",
-        "remote-closed", "files-send-only", "file-drag", "remote-drag", "showcase",
+        "fallback", "unreliable-network", "fit-to-device", "busy", "tunnel-failed", "local-network-denied",
+        "first-launch-denied", "numbered-searches", "drop", "remote-closed", "files-send-only", "file-drag", "remote-drag", "showcase",
     ]
 
     /// A screen-sized desktop that fills quickly and animates gently.
@@ -142,6 +144,16 @@ public enum ScenarioCatalog {
         case "first-launch":
             var setup = ScenarioSetup(scenario)
             setup.seed = .empty
+            return setup
+        case "first-launch-denied":
+            var setup = ScenarioSetup(scenario)
+            setup.seed = .empty
+            setup.discoveryDenied = true
+            return setup
+        case "numbered-searches":
+            var setup = ScenarioSetup(scenario)
+            setup.seed = .empty
+            setup.numbersSearches = true
             return setup
         case "slow":
             scenario.phaseDelay = .seconds(600)

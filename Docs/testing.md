@@ -183,6 +183,7 @@ booted, ready to use.
 | `-MarionetteClipboardMode explicit\|automatic\|off` | Overrides the clipboard setting. |
 | `-MarionetteExternalMode mirror\|externalOnly\|dual` | Overrides the external display mode. |
 | `-MarionetteWindowed` | Behaves as in a window smaller than the screen. |
+| `-MarionetteSecondWindow` | Opens a second library window during the first search (iPad). |
 | `-MarionetteThumbnails <folder>` | A JPEG in the folder named after a seeded computer (`Studio Mac.jpg`) is its thumbnail in the library. |
 | `-MarionetteSessionCount <n>` | Starts as after `n` sessions, with no prompt answered: the donation tip shows from 10, and the system's review prompt is asked for when the fifth session ends. On a real device it replaces what the app had counted; `0` is a clean start. |
 | `-MarionetteDiagnostics` | Puts what UI tests read (zoom, display size, input received) in the remote display's accessibility value, also against a real computer. Implied by `-MarionetteUITestMode`. Given by itself, it also keeps the prompts for a review and a donation away. |

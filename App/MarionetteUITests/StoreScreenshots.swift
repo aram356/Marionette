@@ -68,6 +68,7 @@ final class StoreScreenshots: XCTestCase {
         if environment["MARIONETTE_STORE_LIBRARY_LANDSCAPE"] == "1" { XCUIDevice.shared.orientation = .landscapeLeft }
         app.launch()
         app.buttons["computer-Studio Mac"].waitToExist()
+        app.refreshLibrary()
         app.staticTexts["On This Network"].waitToExist()
         capture("library", settle: 2.0)
     }

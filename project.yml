@@ -58,6 +58,7 @@ targets:
         NSBonjourServices:
           - _rfb._tcp
           - _ssh._tcp
+          - _marionette._tcp
         LSApplicationCategoryType: public.app-category.productivity
         ITSAppUsesNonExemptEncryption: false
         UIApplicationSupportsIndirectInputEvents: true

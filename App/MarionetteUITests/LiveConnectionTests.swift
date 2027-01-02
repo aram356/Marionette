@@ -202,6 +202,7 @@ final class LiveConnectionTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-MarionetteDiagnostics"]
         app.launch()
+        app.refreshLibrary()
         app.staticTexts["On This Network"].waitToExist(30)
         let found = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", ".local"))
         let appeared = found.firstMatch.waitForExistence(timeout: 20)
@@ -593,11 +594,11 @@ final class LiveConnectionTests: XCTestCase {
         return false
     }
 
-    /// A fresh install on a device: the library looks for Macs nearby as soon as it appears, so iOS
-    /// asks about the local network at launch. Once allowed, the library and the first connection
-    /// work. Run with the app removed first.
+    /// A fresh install on a device: iOS asks about the local network when the library is first told to
+    /// look for Macs, not at launch. Once allowed, the library and the first connection work. Run with
+    /// the app removed first.
     @MainActor
-    func testFreshInstallAsksAboutTheLocalNetworkAtLaunch() throws {
+    func testFreshInstallAsksAboutTheLocalNetworkAtTheFirstSearch() throws {
         let host = try host()
         let app = XCUIApplication()
         app.launchArguments = ["-MarionetteDiagnostics"]
@@ -605,9 +606,14 @@ final class LiveConnectionTests: XCTestCase {
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         // iOS 27 asks in a card of its own, not an alert.
         let allow = springboard.buttons["Allow"].firstMatch
+        XCTAssertFalse(allow.waitForExistence(timeout: 5), "nothing should be asked at launch")
+        // Not refreshLibrary(): the first answers come only once the question has been answered.
+        app.buttons["refresh"].firstMatch.waitToExist().tap()
         if allow.waitForExistence(timeout: 20) {
-            print("LIVE LOCAL NETWORK QUESTION: asked when the library appeared")
+            print("LIVE LOCAL NETWORK QUESTION: asked at the first search")
             save(app, "device-local-network-question")
+            // Long enough for a search that does not wait for the answer to have given up.
+            Thread.sleep(forTimeInterval: 12)
             allow.tap()
         } else {
             print("LIVE LOCAL NETWORK QUESTION: none seen (already answered?)")

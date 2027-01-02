@@ -21,6 +21,7 @@ struct SettingsView: View {
     }
 
     var body: some View {
+        @Bindable var library = environment.library
         NavigationStack {
             List {
                 Section {
@@ -88,6 +89,10 @@ struct SettingsView: View {
                     .accessibilityIdentifier("clipboard-mode")
                 } header: {
                     Text("Clipboard Sharing")
+                }
+                Section("Local Network") {
+                    Toggle("Search at Startup", isOn: $library.searchesAtLaunch)
+                        .accessibilityIdentifier("search-at-startup")
                 }
                 Section {
                     NavigationLink {

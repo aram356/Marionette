@@ -165,6 +165,7 @@ final class SessionFlowTests: XCTestCase {
     @MainActor
     func testConnectingToAFoundComputerAndSavingIt() {
         let app = XCUIApplication.marionette(scenario: "first-launch")
+        app.refreshLibrary()
         app.staticTexts["Add a Computer"].waitToExist()
         // What is behind the tip stays usable: tapping a Mac closes the tip and connects.
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Kitchen iMac")).firstMatch.waitToExist().tap()
@@ -256,9 +257,7 @@ final class SessionFlowTests: XCTestCase {
     func testAddingAComputerFromTheEmptyLibrary() {
         let app = XCUIApplication.marionette(scenario: "empty")
         app.staticTexts["No Computers"].waitToExist()
-        // The tip points at +, and + works at once while it does.
-        app.staticTexts["Add a Computer"].waitToExist()
-        app.buttons["Add Computer"].firstMatch.tap()
+        app.buttons["add-manually"].waitToExist().tap()
         let address = app.textFields["address"].waitToExist()
         XCTAssertFalse(app.buttons["Add"].isEnabled)
         address.tap()
@@ -266,6 +265,118 @@ final class SessionFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["Add"].isEnabled)
         app.buttons["Add"].tap()
         app.buttons["computer-studio-mac.local"].waitToExist()
+    }
+
+    /// Nothing is looked for at launch: that would ask for Local Network access unprompted.
+    @MainActor
+    func testTheLibraryLooksForComputersOnlyWhenAsked() {
+        let app = XCUIApplication.marionette(scenario: "first-launch")
+        let search = app.buttons["search-network"].waitToExist()
+        let found = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'discovered-'")).firstMatch
+        XCTAssertFalse(found.waitForExistence(timeout: 3))
+        // Nor does the tip point at +, which the empty library has a button for.
+        XCTAssertFalse(app.staticTexts["Add a Computer"].exists)
+        search.tap()
+        found.waitToExist()
+        // + works at once while the tip points at it.
+        app.staticTexts["Add a Computer"].waitToExist()
+        app.buttons["Add Computer"].firstMatch.tap()
+        app.textFields["address"].waitToExist()
+    }
+
+    @MainActor
+    func testSearchingAtStartupFindsComputersUnasked() {
+        let app = XCUIApplication.marionette(scenario: "first-launch", extra: ["-library.searchesAtLaunch", "YES"])
+        app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'discovered-'")).firstMatch.waitToExist()
+        XCTAssertFalse(app.buttons["search-network"].exists)
+    }
+
+    @MainActor
+    func testASearchThatFindsNothingSaysSo() {
+        let app = XCUIApplication.marionette(scenario: "empty")
+        app.buttons["search-network"].waitToExist().tap()
+        app.staticTexts["No Computers Found"].waitToExist()
+        XCTAssertTrue(app.buttons["search-network"].isEnabled)
+        XCTAssertTrue(app.buttons["refresh"].firstMatch.isEnabled)
+    }
+
+    /// Each time the library begins to look, this network has a computer of its own.
+    @MainActor
+    func testASearchPausesInTheBackgroundAndResumes() {
+        let app = XCUIApplication.marionette(scenario: "numbered-searches")
+        app.buttons["search-network"].waitToExist().tap()
+        app.buttons["discovered-Search 1"].waitToExist()
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 20))
+        app.activate()
+        app.buttons["discovered-Search 2"].waitToExist()
+        // The computer of the first time is given 10 s to answer again.
+        XCTAssertTrue(app.buttons["discovered-Search 1"].waitForNonExistence(timeout: 20))
+    }
+
+    /// The search is for all the library's windows: another one that covers the first does not pause it,
+    /// and one that is closed does not keep it going.
+    @MainActor
+    func testASecondLibraryWindowLeavesTheSearchAloneOnIPad() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "windows of their own are an iPad feature")
+        let app = XCUIApplication.marionette(scenario: "numbered-searches", extra: ["-MarionetteSecondWindow"])
+        app.buttons["search-network"].waitToExist().tap()
+        let libraries = app.navigationBars.matching(identifier: "Computers")
+        func expectWindows(_ count: Int) {
+            let reached = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in libraries.count == count }, object: nil)
+            XCTAssertEqual(XCTWaiter().wait(for: [reached], timeout: 10), .completed, "\(libraries.count) library windows, not \(count)")
+        }
+        expectWindows(2)
+        app.buttons["discovered-Search 1"].firstMatch.waitToExist()
+        XCTAssertFalse(app.buttons["discovered-Search 2"].firstMatch.waitForExistence(timeout: 5), "the search began again")
+
+        // Simulators often lose ⌘W here, and sometimes twice in a row. A window that is only slow to go
+        // gets its time: the next press would close the other one.
+        for _ in 0..<6 where libraries.count == 2 {
+            app.typeKey("w", modifierFlags: .command)
+            _ = libraries.element(boundBy: 1).waitForNonExistence(timeout: 10)
+        }
+        expectWindows(1)
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 20))
+        app.activate()
+        app.buttons["discovered-Search 2"].firstMatch.waitToExist()
+    }
+
+    /// At the largest text size the whole empty library is taller than a phone's screen.
+    @MainActor
+    func testADeniedSearchSaysSoWhereItWasStarted() {
+        let app = XCUIApplication.marionette(
+            scenario: "first-launch-denied", extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        )
+        app.buttons["search-network"].waitToExist().tap()
+        let title = app.staticTexts["Local Network Access Is Off"].waitToExist()
+        XCTAssertLessThan(title.frame.maxY, app.windows.firstMatch.frame.maxY)
+        app.buttons["open-settings"].waitToExist()
+        XCTAssertFalse(app.buttons["search-network"].exists)
+        app.buttons["add-manually"].waitToExist()
+    }
+
+    /// The denial stands above the computers, which can be scrolled down by then. The tip that asks for
+    /// a donation, at the very top, makes way for it.
+    @MainActor
+    func testADeniedSearchScrollsToWhereItSaysSo() {
+        let app = XCUIApplication.marionette(
+            scenario: "local-network-denied",
+            extra: ["-MarionetteSessionCount", "10", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        )
+        app.element("support-tip").waitToExist()
+        let title = app.staticTexts["Local Network Access Is Off"]
+        let window = app.windows.firstMatch.frame
+        for search in ["first", "second"] {
+            app.swipeUp()
+            app.swipeUp()
+            // A large iPad shows the whole library without scrolling.
+            if UIDevice.current.userInterfaceIdiom == .phone { XCTAssertFalse(title.exists && title.isHittable) }
+            app.buttons["refresh"].firstMatch.tap()
+            XCTAssertTrue(title.wait(for: \.isHittable, toEqual: true, timeout: 10), "after the \(search) search")
+            XCTAssertTrue(window.contains(title.frame), "\(title.frame) is not all within \(window)")
+        }
     }
 
     /// The first time the folded toolbar's handle fades, a tip says how to get it back; a tap on the
@@ -412,6 +523,22 @@ final class SessionFlowTests: XCTestCase {
         for _ in 0..<4 where !automatically.isHittable { app.swipeUp() }
         automatically.waitToExist().tap()
         app.buttons["When You Paste"].waitToExist().tap()
+    }
+
+    @MainActor
+    func testSearchingUnaskedIsOffUntilTurnedOn() {
+        let app = XCUIApplication.marionette()
+        app.openSettings()
+        let atStartup = app.switches["search-at-startup"]
+        for _ in 0..<6 where !atStartup.isHittable { app.swipeUp() }
+        XCTAssertEqual(atStartup.waitToExist().value as? String, "0")
+        // Again only if nothing came of it: the simulators lose a tap now and then.
+        for _ in 0..<3 where atStartup.value as? String == "0" {
+            atStartup.switches.firstMatch.exists ? atStartup.switches.firstMatch.tap() : atStartup.tap()
+            let flipped = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == '1'"), object: atStartup)
+            _ = XCTWaiter().wait(for: [flipped], timeout: 4)
+        }
+        XCTAssertEqual(atStartup.value as? String, "1")
     }
 
     @MainActor

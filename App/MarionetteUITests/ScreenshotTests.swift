@@ -71,6 +71,14 @@ final class ScreenshotTests: XCTestCase {
     }
 
     @MainActor
+    func testLibraryNothingFound() {
+        capture("01b-library-nothing-found", scenario: "empty") { app in
+            app.buttons["search-network"].waitToExist().tap()
+            app.staticTexts["No Computers Found"].waitToExist()
+        }
+    }
+
+    @MainActor
     func testLibraryPopulated() {
         capture("02-library-populated") { app in
             app.buttons["computer-Studio Mac"].waitToExist()
@@ -81,6 +89,7 @@ final class ScreenshotTests: XCTestCase {
     func testLibraryDiscovery() {
         capture("03-library-on-this-network") { app in
             app.buttons["computer-Studio Mac"].waitToExist()
+            app.refreshLibrary()
             app.staticTexts["On This Network"].waitToExist()
             app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Kitchen iMac")).firstMatch.waitToExist()
         }
@@ -498,6 +507,11 @@ final class ScreenshotTests: XCTestCase {
     @MainActor
     func testLocalNetworkDenied() {
         capture("34-library-local-network-denied", scenario: "local-network-denied") { app in
+            app.refreshLibrary()
+            app.staticTexts["Local Network Access Is Off"].waitToExist()
+        }
+        capture("34b-library-first-search-denied", scenario: "first-launch-denied") { app in
+            app.buttons["search-network"].waitToExist().tap()
             app.staticTexts["Local Network Access Is Off"].waitToExist()
         }
     }
@@ -633,8 +647,9 @@ final class ScreenshotTests: XCTestCase {
     }
 
     @MainActor
-    func testFirstLaunch() {
-        capture("50-library-first-launch", scenario: "first-launch") { app in
+    func testFirstSearch() {
+        capture("50-library-first-search", scenario: "first-launch") { app in
+            app.refreshLibrary()
             app.staticTexts["On This Network"].waitToExist()
             app.staticTexts["Add a Computer"].waitToExist()
         }
@@ -643,6 +658,7 @@ final class ScreenshotTests: XCTestCase {
     @MainActor
     func testSignInToAFoundComputer() {
         capture("51-sign-in-save-computer", scenario: "first-launch") { app in
+            app.refreshLibrary()
             app.buttons["Close"].firstMatch.waitToExist().tap()
             app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Kitchen iMac")).firstMatch.waitToExist().tap()
             app.element("prompt-remember-password").waitToExist()
