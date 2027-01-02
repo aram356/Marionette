@@ -208,13 +208,15 @@ private let inFront = LibrarySearch.Event.becameActive(searchesAtLaunch: false)
         #expect(library.names == ["B"])
     }
 
-    @Test func aComputerRenamedSinceTheLastSearchIsListedOnce() {
-        var library = settled("A")
-        library.handle(.asked, .discovery(.started))
-        var renamed = mac("A")
+    @Test func aComputerThatWasRenamedOrHasMovedIsListedOnce() {
+        var (renamed, moved) = (mac("A"), mac("A"))
         renamed.name = "Z"
-        library.handle(.discovery(.results([renamed])))
-        #expect(library.names == ["Z"])
+        moved.port = 5901
+        for now in [renamed, moved] {
+            var library = settled("A", "B")
+            library.handle(.asked, .discovery(.started), .discovery(.results([now])))
+            #expect(library.search.computers == [now, mac("B")].sorted { $0.name < $1.name })
+        }
     }
 
     // MARK: Access

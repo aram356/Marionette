@@ -192,9 +192,10 @@ struct LibrarySearch: Sendable {
     }
 
     /// Both lists as one, in the order of ``DiscoveredComputer/isListed(_:before:)``. A computer that
-    /// is in both is taken from `new`, since it may have been renamed.
+    /// is in both is taken from `new`: it may have been renamed, or have moved to another address. No two
+    /// on a network have the same name.
     private static func merging(_ new: [DiscoveredComputer], into old: [DiscoveredComputer]) -> [DiscoveredComputer] {
-        let ids = Set(new.map(\.id))
-        return (old.filter { !ids.contains($0.id) } + new).sorted(by: DiscoveredComputer.isListed(_:before:))
+        let (ids, names) = (Set(new.map(\.id)), Set(new.map(\.name)))
+        return (old.filter { !ids.contains($0.id) && !names.contains($0.name) } + new).sorted(by: DiscoveredComputer.isListed(_:before:))
     }
 }
