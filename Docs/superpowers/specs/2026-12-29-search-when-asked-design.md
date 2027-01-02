@@ -73,10 +73,10 @@ For the first search, during which iOS asks for Local Network access:
   dots of saved computers show who is there, and follow those who come and go.
 - A search that resumes does not show that it is searching. Nobody asked for a new look, so a Mac that is
   slow to answer must not go and come back: those that were listed get **10 s**, which leaves time to ask
-  a second time. With none listed, the first answers get their 1.5 s.
+  a second time. Whoever has not answered by then leaves the list.
 - Starting a search while one runs replaces it: there is never more than one.
-- Browsing that fails is tried again, 2 s later at first and then at growing intervals. If it fails once
-  the first answers are in, what is listed stays until the network answers again.
+- Browsing that fails is tried again every **2 s**. It then starts from scratch, since Macs can have left
+  or moved meanwhile, and those that were listed get the same 10 s. Failing again does not prolong them.
 - Computers are listed by name, however late they answer.
 - A machine that has been renamed is listed once, under its new name.
 
@@ -93,7 +93,7 @@ For the first search, during which iOS asks for Local Network access:
 - Should iOS neither confirm nor refuse, the library shows that it is searching until a computer answers.
   Refresh therefore stays enabled while a search waits.
 - Browsing or a registration that iOS refuses is tried again every **2 s** while the library is on
-  screen, however often browsing has failed before, and at once when the app returns to the front. Once the person has answered, iOS refuses without
+  screen, and at once when the app returns to the front. Once the person has answered, iOS refuses without
   asking again, and nothing goes out on the network. Access that is allowed, behind the question or in
   Settings, is therefore noticed without a tap and without the app having left the front.
 - iOS may refuse the search that makes it ask before the person has answered. A denial therefore counts
@@ -149,8 +149,9 @@ the next launch.
   `SettingsView` only call it. `SessionStore` says when a session covers the library, and each of the
   library's windows whether it is on screen.
 - `BonjourDiscoveryProvider` finds out who is on the network, and keeps trying for as long as it is
-  listened to. It reports that the app may look (`DiscoveryEvent.started`), who is there, or that access is
-  refused. The app's `NSBonjourServices` lists `_marionette._tcp`.
+  listened to. It reports that the app may look (`DiscoveryEvent.started`), also when it has had to start
+  over, who is there, or that access is refused. It remembers nothing from one try to the next: how long a
+  Mac stays listed is for `LibrarySearch` alone. The app's `NSBonjourServices` lists `_marionette._tcp`.
 - `RemoteDesktopCore` does not change.
 
 ## Calls made in the design
@@ -163,7 +164,7 @@ change of design. The others follow from it and are the author's.
 - Not pausing for the library's own sheets: behind a sheet on an iPad the library is still visible.
 - Resuming without showing that the library is searching, so that closing a session does not move anything,
   and giving those that were listed 10 s. A Mac that has gone meanwhile is listed for that long.
-- Trying again every 2 s while access is off, rather than only when the app returns.
+- Trying again every 2 s while access is off or browsing fails, rather than only when the app returns.
 
 ## Constraints and dependencies
 

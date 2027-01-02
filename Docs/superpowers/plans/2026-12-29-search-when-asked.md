@@ -23,8 +23,8 @@ done; what is left is in Task 9.
 ## Global Constraints
 
 - A search goes on for as long as the library is on screen. Its first answers get 1.5 s from when iOS lets
-  the app look; when it resumes, those that were listed get 10 s. Browsing that fails is tried again after 2 s, then at growing intervals; what iOS refuses,
-  every 2 s. A denial counts after 1 s in front.
+  the app look; when it resumes or has to start over, those that were listed get 10 s. What fails or is
+  refused is tried again every 2 s. A denial counts after 1 s in front.
 - Search at Startup is off by default. Key: `library.searchesAtLaunch`.
 - `RemoteDesktopCore` does not change.
 - Found computers are listed by name, in the order `BonjourMapping` puts them.
@@ -263,9 +263,9 @@ What the spec implies and no test in `1b25740` exercises, most likely first. Tas
   Design, and `whateverHappensTheLibraryEndsUpRight`, which puts 2000 seeded sequences of 30 events
   through it and checks the rules after each event and the result at the end.
 - [x] **Step 2: The provider keeps trying.** Neither failure nor refusal ends its stream, one try is under
-  way at a time, and machines stay listed while browsing fails. Tests:
-  `aRefusalIsReportedAndTriedAgainUntilTheAppMayLook`, `thereIsOneTryAtATime`,
-  `machinesAreReportedAgainAfterARefusal`, `machinesStayListedWhileBrowsingFails`.
+  way at a time, and each starts from scratch. Tests: `aRefusalIsReportedAndTriedAgainUntilTheAppMayLook`,
+  `thereIsOneTryAtATime`, `triesKeepTheirPaceHoweverManyFail`, `machinesAreReportedAgainAfterARefusal`,
+  `nothingThatWasKnownOutlastsAFailure`.
 - [x] **Step 3: `LibraryModel` carries out the effects.** Tests, with the real provider behind it:
   `aSearchGoesOnUntilTheLibraryLeavesTheScreen`, `aSessionOverTheLibraryPausesItsSearch`,
   `everyRefreshEnds`, `aSearchWhoseBrowsingAlwaysFailsSaysThatNothingWasFound`, and
@@ -276,9 +276,9 @@ What the spec implies and no test in `1b25740` exercises, most likely first. Tas
   `testASecondLibraryWindowLeavesTheSearchAloneOnIPad`, `testSearchingUnaskedIsOffUntilTurnedOn`.
 - [x] **Step 5: The tests notice broken rules.** In a copy of the package, break one rule of `LibrarySearch`
   or of the provider at a time. Expected: at least one test fails each time.
-- [x] **Step 6: The code review's three findings.** A Mac that is slow to answer stays listed when a search
-  resumes: `thoseWhoWereThereGetASecondChanceToAnswer`. A refusal is tried again after 2 s although
-  browsing that has failed waits for longer: `aRefusalIsTriedAgainSoonAfterManyFailures`. Nothing is
+- [x] **Step 6: What the code review found.** A Mac that is slow to answer stays listed when a search
+  resumes: `thoseWhoWereThereGetASecondChanceToAnswer`. One that has left during a failure does not:
+  `thoseWhoLeftDuringAFailureLeaveTheList`, `aComputerThatLeftDuringAFailureLeavesTheList`. Nothing is
   browsed while the app shows only another window than the library's:
   `aSearchGoesOnForAsLongAsOneOfTheWindowsIsOnScreen`, `aSearchAtLaunchStartsWhenTheLibraryIsThereToBeSeen`.
 
