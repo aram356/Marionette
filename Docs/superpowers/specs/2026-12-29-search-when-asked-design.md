@@ -4,8 +4,10 @@
 - **Pull request:** [#2](https://github.com/aram356/Marionette/pull/2)
 - **Plan:** [2026-12-29-search-when-asked.md](../plans/2026-12-29-search-when-asked.md)
 - **Status:** approved on 2026-12-29. Written after the code: commit `1b25740` was built from decisions
-  made in conversation, and this document records them. On 2027-01-01 the owner agreed to one change of
-  design: a search waits for the answer to the Local Network question.
+  made in conversation, and this document records them. On 2027-01-01 the owner agreed to two changes of
+  design: a search waits for the answer to the Local Network question, and events end it, not a time
+  limit. It then goes on for as long as the library is on screen, which makes a setting for continuous
+  search needless.
 
 ## Why
 
@@ -20,7 +22,8 @@ it. Nothing on screen says how to look again, and the empty library offers no bu
   does.
 - Searching, and searching again, are visible controls.
 - The empty library leads to both ways of getting a computer: searching and adding one manually.
-- People who prefer the old behaviour can have it back.
+- Once asked, the library shows who is there now, without being asked again.
+- People who want the search to start with the app can have that.
 
 ## Not goals
 
@@ -28,16 +31,24 @@ it. Nothing on screen says how to look again, and the empty library offers no bu
 - Remembering found machines between launches.
 - Noticing that the device has moved to another network.
 
-It would have failed if a launch with both settings off made iOS ask for Local Network access, or if a
-search kept running after its time without the person having chosen that.
+It would have failed if a launch with the setting off made iOS ask for Local Network access, or if the
+app searched while nobody can see the library.
 
 ## Approaches
 
+What starts a search:
+
 | Approach | Trade-off |
 |---|---|
-| **Search when asked, with two opt-in settings** (chosen) | Quiet by default and the iOS question comes with the search that needs it. What is on screen can be out of date until the next search. |
-| Keep searching, but pause behind a session | A small change, and the list stays current. It still searches unasked, and iOS still asks at launch. |
-| One short search at every launch | Found computers appear without a tap. It still searches unasked, and iOS still asks at launch. It is offered as a setting instead. |
+| **The person, or a setting that is off by default** (chosen) | Quiet until then, and the iOS question comes with the search that needs it. |
+| The library, each time it appears | The list is there without a tap. It searches unasked, and iOS asks at launch. |
+
+What ends it:
+
+| Approach | Trade-off |
+|---|---|
+| **The library leaves the screen** (chosen) | The list and the green dots show who is there now, and a Mac that wakes up appears by itself. The network is used for as long as the library is looked at. Bonjour asks less and less often the longer a search goes on, so the cost should be small; it has not been measured. |
+| A time limit of 10 s, with a setting for a continuous search | What issue #1 proposes, and what the pull request did until its fourth review. The list is out of date as soon as the time is up, whatever takes longer than that needs a rule of its own, and the setting is a second kind of search with rules of its own. |
 
 For the first search, during which iOS asks for Local Network access:
 
@@ -53,70 +64,53 @@ For the first search, during which iOS asks for Local Network access:
 
 - It starts from the Refresh button in the toolbar, pulling the library down, ⌘R, or Search This
   Network in the empty library.
-- It lasts **10 s** from when iOS lets the app look. A machine gets 5 s to say where it is and is asked
-  again 2 s later; 10 s leaves room for the second answer.
-- The first answers get **1.5 s**. Until then the library shows that it is searching, and what the
-  previous search found stays, so cards do not blink. Afterwards, what was not found again goes.
-- When it ends, what it found stays on screen until the next search. The green dots of saved
-  computers and the cards under On This Network therefore show what the last search found, not what is
-  there now.
+- It goes on for as long as the library is on screen. A session over the library and leaving the app for
+  the background pause it: the app then leaves the network alone. When the library is on screen again the
+  search resumes by itself. The library's own sheets, such as Settings, do not pause it.
+- The first answers get **1.5 s** from when iOS lets the app look. Until then the library shows that it is
+  searching, and what was listed before stays, so cards do not blink. Afterwards the list and the green
+  dots of saved computers show who is there, and follow those who come and go.
+- A search that resumes gives the first answers as long, but does not show that it is searching.
 - Starting a search while one runs replaces it: there is never more than one.
-- If browsing fails during a search, it is tried again 2 s later, and what was already found stays, also
-  when that happens before the first answers are in. While iOS has not said yet whether the app may look,
-  further failures are followed by longer waits.
+- Browsing that fails is tried again, 2 s later at first and then at growing intervals. What is listed
+  stays until the network answers again.
 - Computers are listed by name, however late they answer.
-- A machine that has been renamed since the last search is listed once, under its new name.
+- A machine that has been renamed is listed once, under its new name.
 
 ### The Local Network question
 
 - While iOS asks, the search waits for the answer, however long that takes. The library shows that it is
   searching.
-- After Allow, the 1.5 s and the 10 s start, and Macs appear without another tap. After Don't Allow, the
-  library says that access is off.
+- After Allow, the 1.5 s start, and Macs appear without another tap. After Don't Allow, the library says
+  that access is off.
 - The app learns the answer from a service of its own, `_marionette._tcp`, which it registers for this
   device only, so that nothing goes out on the network. iOS confirms the registration when it allows
   access, and refuses it when it does not. Browsing by itself does not tell: it is silent while iOS asks,
-  and on a network without machines too.
-- A computer that answers also shows that access is on. Should iOS neither confirm nor refuse, the search
-  goes on until 10 s after the first computer has answered, or until the person searches again. Refresh
-  therefore stays enabled while a search waits.
+  and on a network without machines too. A computer that answers also shows that access is on.
+- Should iOS neither confirm nor refuse, the library shows that it is searching until a computer answers.
+  Refresh therefore stays enabled while a search waits.
+- Browsing or a registration that iOS refuses is tried again every **2 s** while the library is on
+  screen, and at once when the app returns to the front. Once the person has answered, iOS refuses without
+  asking again, and nothing goes out on the network. Access that is allowed, behind the question or in
+  Settings, is therefore noticed without a tap and without the app having left the front.
 - iOS may refuse the search that makes it ask before the person has answered. A denial therefore counts
-  only once the app has stayed in front for another **1 s**. Until then, and for as long as the question
-  keeps the app out of front, the library shows that it is searching. So does a later search that the
-  person starts while access is off, before the library says so again.
-- If iOS has refused the browsing and not yet the registration, the library goes on waiting for the answer
-  behind such a denial. After Allow it searches by itself.
-- While access is denied, each return to the app tries once more, since access can be allowed in
-  Settings. While it is off, iOS refuses at once and does not ask again. The library goes on saying that
-  access is off until iOS lets such a try look. With Settings in a window beside the app on an iPad there
-  may be no return; Refresh searches then.
+  only once the app has stayed in front for another **1 s**. Until then the library stays as it is.
+- The library goes on saying that access is off until a computer answers, or until a try has had its
+  1.5 s without being refused. A try that is refused again changes nothing on screen.
 
 ### Leaving the app
 
-- A search during which the app leaves the front starts over on return.
-- Returning starts no search that was not already running or denied.
-- What counts is the app, not one of its windows: a second library window that closes or goes to the
-  background changes nothing while another one is in front. If iOS takes the whole app out of front for a
-  moment while a window opens, a running search starts over then.
+- Only the background pauses a search. Control Center, a system question and the like, which take the app
+  out of front for a moment, do not.
+- Returning starts no search that had not been asked for.
+- What counts is the app, not one of its windows: a second library window that opens, closes or goes to
+  the background changes nothing while another one is in front.
 
 ### Settings
 
-Settings has a **Local Network** section. Both switches are off by default and are remembered.
-
-| Switch | Effect |
-|---|---|
-| Search Continuously | A search runs from the moment this is turned on, and from every launch, for as long as the app runs, sessions included. The list shows who is there now. Refresh never turns this on; it interrupts the running search for a fresh start. |
-| Search at Startup | One 10 s search at each launch, once the app is in front. It first applies to the next launch. |
-
-Search Continuously includes searching at startup. While it is on, Search at Startup is shown **on and
-dimmed**, and returns to the person's own choice when Search Continuously is turned off.
-
-Turned on during a search, Search Continuously takes that search over, and computers that have left
-since it began go from the list. The list of a continuous search is also empty while browsing has
-failed, until the next try is answered.
-
-Turning Search Continuously off ends its search. If the first answers are still on their way, or iOS
-still asks, the search gets the 10 s of any other.
+Settings has a **Local Network** section with one switch, **Search at Startup**. It is off by default and
+is remembered. With it on, the search starts at each launch, once the app is in front. It first applies to
+the next launch.
 
 ### The empty library
 
@@ -131,33 +125,40 @@ still asks, the search gets the 10 s of any other.
 
 ### VoiceOver
 
-- While the first answers are on their way, the button, or the progress indicator beside On This Network,
-  says Searching.
+- While the library shows that it is searching, the button, or the progress indicator beside On This
+  Network, says Searching.
 - What a search has come to is announced once, when its first answers are in: how many computers it found,
-  saved ones included, that it found none, or that access is off. If it found none, the first one to
-  answer after that is announced too.
-- Only searches that the person starts are announced, also when they start over on return. Those of the two
-  settings are not.
+  saved ones included, that it found none, or that access is off. After that, only what changes the answer
+  is announced: the first computer after none, access that goes off, and what is found once it is on.
+  Computers that come and go are not.
+- Only a search that the person starts is announced, not that of Search at Startup.
 - Nothing is announced while a search waits for the answer to the Local Network question, unless iOS has
-  refused it meanwhile, while the app is away from a search that will start over, or while a session
-  covers the library.
+  refused it meanwhile. What there is to say while the app is not in front or a session covers the library
+  is said afterwards, if it still holds.
 
 ### Where it lives
 
-The behaviour is in `LibraryModel` (`MarionetteKit`), with unit tests. `LibraryView` and `SettingsView`
-only call it. `BonjourDiscoveryProvider` asks iOS about access while it browses, and reports the answer
-as `DiscoveryEvent.started` or `.permissionDenied`. The app's `NSBonjourServices` lists
-`_marionette._tcp`. `RemoteDesktopCore` does not change.
+- `LibrarySearch` (`MarionetteKit`) decides. All that happens to a search is an event: the person asks, the
+  library is covered, the app comes and goes, the network reports, a wait is over. One function turns each
+  event into the new state and a list of effects. It has no clock and no network, so its tests need
+  neither.
+- `LibraryModel` carries out the effects: it browses, waits and passes on announcements. `LibraryView` and
+  `SettingsView` only call it. `SessionStore` says when a session covers the library.
+- `BonjourDiscoveryProvider` finds out who is on the network, and keeps trying for as long as it is
+  listened to. It reports that the app may look (`DiscoveryEvent.started`), who is there, or that access is
+  refused. The app's `NSBonjourServices` lists `_marionette._tcp`.
+- `RemoteDesktopCore` does not change.
 
 ## Calls made in the design
 
-These were not asked for in so many words. They were listed for approval, and approved with the design.
+These were not asked for in so many words. The first two were listed for approval and approved with the
+change of design. The others follow from it and are the author's.
 
-- The length of a search, and keeping its results until the next one.
-- Starting an interrupted search over on return.
-- Continuing a continuous search behind a session.
-- Showing Search at Startup on while it is dimmed. The coding guide says that a toggle that does not
-  apply is switched off; here the app does search at startup in that state, so off would be wrong.
+- No time limit, which differs from issue #1, and no Search Continuously, which it also proposes.
+- Pausing behind a session and in the background, and resuming by itself.
+- Not pausing for the library's own sheets: behind a sheet on an iPad the library is still visible.
+- Resuming without showing that the library is searching, so that closing a session does not move anything.
+- Trying again every 2 s while access is off, rather than only when the app returns.
 
 ## Constraints and dependencies
 
@@ -170,34 +171,33 @@ These were not asked for in so many words. They were listed for approval, and ap
   for the answer in the same way is an assumption. It has been tried only on a Mac with access, where the
   confirmation took milliseconds.
 - Only a device can show what happens during the question: the simulator has no local network privacy.
-  These cases are open:
-  - iOS confirms the registration before the person has answered, or while access is off. The 10 s then
-    start too early, and a question that is up for longer ends in a search without results. While access
-    is off, each return to the app shows a search for about a second before the library says so again.
-  - iOS refuses the browsing before the person has answered. After the 1 s, which is an estimate, the
-    library says behind the question that access is off, and VoiceOver announces it. If iOS also refuses
-    the registration then, the library searches only when the app returns to the front. Answering the
-    question does not have to be such a return: with the question about notifications on an iOS 27.3
-    simulator it was in some runs and not in others. Without one, Refresh finds the Macs.
-
-  Criterion 7 would not be met in the first case, nor in the second without a return.
+  In each case that is open, Macs appear after Allow without another tap. What differs is what the library
+  says behind the question:
+  - iOS confirms the registration before the person has answered. The 1.5 s then start too early, and the
+    library says No Computers Found, which VoiceOver announces, until the person has answered.
+  - iOS refuses the browsing or the registration before the person has answered. After the 1 s, which is an
+    estimate, the library says that access is off, and VoiceOver announces it, until the person has
+    answered. It stays as it is for as long as the question keeps the app out of front.
+- TN3179 says that iOS records the person's answer and does not ask again, and advises apps to try again
+  after an early refusal. It does not say whether a try while the question is up makes iOS ask a second
+  time. That has to be seen on a device too.
 - Every new string has a zh-Hans value. They still need checking by a native speaker.
 - Nothing has to land before this change.
 
 ## Acceptance criteria
 
-1. With both settings off, launching the app starts no search and iOS asks nothing.
-2. Each of the four ways in starts a search, which stops using the network after 10 s and leaves what
-   it found on screen.
-3. The empty library offers Search This Network and Add Manually, and says No Computers Found after a
+1. With the setting off, launching the app starts no search and iOS asks nothing.
+2. Each of the four ways in starts a search, which goes on while the library is on screen: a Mac that
+   appears or leaves does so in the list without another tap.
+3. Nothing is browsed while a session covers the library or the app is in the background. Afterwards the
+   search resumes, and the cards that are still right do not blink.
+4. The empty library offers Search This Network and Add Manually, and says No Computers Found after a
    search without results.
-4. Search at Startup makes one search at each launch, and coming back to the app makes no second one.
-5. Search Continuously searches from the moment it is turned on and from every launch, for as long as
-   the app runs. Refresh interrupts it and it goes on. Turning it off ends it.
-6. Both settings are off on a fresh install and are remembered.
-7. A search interrupted by leaving the app starts over on return. The first search finds Macs once the
-   Local Network question has been answered with Allow, without another tap, however long it was up and
-   whether iOS refused the search before that or not.
-8. A search that ends in a denial says so on screen without any scrolling by the person, at every text
-   size.
-9. VoiceOver says how a search that the person started has ended.
+5. Search at Startup starts the search at each launch, is off on a fresh install and is remembered.
+   Without it, coming back to the app starts no search that had not been asked for.
+6. The first search finds Macs once the Local Network question has been answered with Allow, without
+   another tap, however long it was up, whether iOS refused the search before that or not, and whether the
+   app left the front or not.
+7. A search that ends in a denial says so on screen without any scrolling by the person, at every text
+   size, and goes on saying so without a break until access is on.
+8. VoiceOver says what a search that the person started has come to.

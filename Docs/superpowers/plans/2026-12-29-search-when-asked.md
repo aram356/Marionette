@@ -4,9 +4,10 @@
 
 **Goal:** Search the local network only when the person asks, or has turned on a setting that does.
 
-**Architecture:** `LibraryModel` owns the search: when it starts, how long it lasts, what stays on screen
-and the two settings. `LibraryView` and `SettingsView` call it and hold no search logic.
-`BonjourDiscoveryProvider` also reports when iOS lets the app look, which starts the time of a search.
+**Architecture:** `LibrarySearch` decides: each thing that happens to a search is an event, which it turns
+into the new state and a list of effects. `LibraryModel` carries those out and keeps the setting.
+`BonjourDiscoveryProvider` reports when iOS lets the app look and who is there, and keeps trying.
+`LibraryView` and `SettingsView` call `LibraryModel` and hold no search logic.
 
 **Tech Stack:** Swift 6, SwiftUI, Observation, Swift Testing for packages, XCTest for UI tests.
 
@@ -15,13 +16,16 @@ and the two settings. `LibraryView` and `SettingsView` call it and hold no searc
 **Status:** Tasks 1 to 3 were written after the code: they describe what commit `1b25740` contains. Not
 every test was watched failing before that code existed; that is known only for the three named in
 Task 1, Step 4. Task 4 was done after the pull request's first review, Task 5 after its second,
-Task 6 after its third and Task 7 after its fourth. A ticked step is done; what is left is in Task 8.
+Task 6 after its third, and Tasks 7 and 8 after its fourth. Task 8 takes out the time limit and Search
+Continuously, and with them parts of Tasks 1 to 7, which say what was built at the time. A ticked step is
+done; what is left is in Task 9.
 
 ## Global Constraints
 
-- A search lasts 10 s and its first answers get 1.5 s, both from when iOS lets the app look; browsing
-  that failed is tried again after 2 s; a denial counts after 1 s in front.
-- Both settings are off by default. Keys: `library.searchesAtLaunch`, `library.searchesContinuously`.
+- A search goes on for as long as the library is on screen. Its first answers get 1.5 s from when iOS lets
+  the app look. Browsing that fails is tried again after 2 s, then at growing intervals; what iOS refuses,
+  every 2 s. A denial counts after 1 s in front.
+- Search at Startup is off by default. Key: `library.searchesAtLaunch`.
 - `RemoteDesktopCore` does not change.
 - Found computers are listed by name, in the order `BonjourMapping` puts them.
 - Tests poll for a condition with a time-out and never sleep for a fixed time.
@@ -187,7 +191,7 @@ What the spec implies and no test in `1b25740` exercises, most likely first. Tas
   `launchArgumentsAreParsed`.
 - [x] **Step 2: The live test answers the question before it waits for the search.**
   `testFreshInstallAsksAboutTheLocalNetworkAtTheFirstSearch` taps Refresh, leaves the question up for
-  12 s, allows access, and then waits for Macs. Running it is Task 8, Step 6.
+  12 s, allows access, and then waits for Macs. Running it is Task 9, Step 6.
 
 ### Task 7: A search waits for the answer, which the fourth review led to
 
@@ -217,11 +221,13 @@ What the spec implies and no test in `1b25740` exercises, most likely first. Tas
 - [x] **Step 2: The live `access()`** registers `_marionette._tcp` with `DNSServiceRegister` on
   `kDNSServiceInterfaceIndexLocalOnly`, and ends the registration with its first answer. It shares
   `BonjourOperation` with `resolve(_:)`. The service type is in `NSBonjourServices`.
-- [x] **Step 3: The 1.5 s and the 10 s start at `.started`**, also when that follows a denial. Tests,
-  which failed with the old timing: `aSearchGetsItsTimeOnceTheSystemAllowsIt` and
-  `allowingAccessFindsComputersInWhateverOrderThingsHappen`, which goes through every order of an early
-  refusal, Allow, leaving and coming back. Also `aComputerThatAnswersStartsTheTimeOfASearchToo` and
-  `aDenialThatIsTakenBackAtOnceIsNotShown`. Refresh is enabled while `isWaitingForAccess`.
+- [x] **Step 3: The 1.5 s and the 10 s start at `.started`**, also when that follows a denial. Tests, which
+  failed with the old timing: `aSearchGetsItsTimeOnceTheSystemAllowsIt` and
+  `allowingAccessFindsComputersInWhateverOrderThingsHappen`, which goes through 44 orders of an early refusal,
+  Allow, leaving and coming back. It leaves out those in which iOS refuses the registration too and the app
+  does not come back after Allow: the Mac was not found then. Task 8 closes that. Also
+  `aComputerThatAnswersStartsTheTimeOfASearchToo` and `aDenialThatIsTakenBackAtOnceIsNotShown`. Refresh is
+  enabled while `isWaitingForAccess`.
 - [x] **Step 4: A denial that is announced again at each return fails a test.**
   `eachReturnTriesOnceMoreWhileAccessIsOff` waits until each denial has counted before it goes on.
 - [x] **Step 5: The app with a question that is up for more than 10 s**, in a temporary build in which the
@@ -230,25 +236,67 @@ What the spec implies and no test in `1b25740` exercises, most likely first. Tas
   the search ends 10 s later, also if the browsing was refused while the question was up; after Don't
   Allow the library says that access is off.
 
-### Task 8: Verification
+### Task 8: Events end a search, not a time limit
+
+**Files:**
+- Create: `Packages/MarionetteKit/Sources/MarionetteKit/LibrarySearch.swift`
+- Modify: `LibraryModel.swift`, `BonjourDiscovery.swift`, `Platform.swift`, `SessionStore.swift` and
+  `AppEnvironment.swift` beside it
+- Modify: `App/Marionette/MarionetteApp.swift`, `App/Marionette/Settings/SettingsView.swift`,
+  `App/Marionette/Resources/Localizable.xcstrings`
+- Test: `Packages/MarionetteKit/Tests/MarionetteKitTests/LibrarySearchTests.swift` (new),
+  `BonjourTests.swift`, `LibraryTests.swift`; `App/MarionetteUITests/SessionFlowTests.swift`
+
+**Interfaces:**
+- Consumes: Task 7's `DiscoveryEvent` and `BonjourBrowsing.access()`
+- Produces:
+  - `LibrarySearch.handle(_ event: Event) -> [Effect]`, `.state`, `.computers`, `.awaitsFirstAnswers` and
+    `.isWaitingForAccess`
+  - on `LibraryModel`, `applicationDidBecomeActive()`, `applicationWillResignActive()`,
+    `applicationDidEnterBackground()` and `sessionCoversLibrary(_ isCovered: Bool)`, in place of
+    `appIsInFront(_:)`, `stopDiscovery()`, `isRunning` and `searchesContinuously`
+  - `SessionStore.onPresentedChange: ((Bool) -> Void)?`
+
+- [x] **Step 1: `LibrarySearch`.** The events are: asked, became active, resigned active, entered the
+  background, covered or not, a `DiscoveryEvent`, and the end of a wait. The effects are: browse, stop
+  browsing, start or cancel a wait, announce. `LibrarySearchTests` has a test for each rule in the spec's
+  Design, and `whateverHappensTheLibraryEndsUpRight`, which puts 2000 seeded sequences of 30 events
+  through it and checks the rules after each event and the result at the end.
+- [x] **Step 2: The provider keeps trying.** Neither failure nor refusal ends its stream, one try is under
+  way at a time, and machines stay listed while browsing fails. Tests:
+  `aRefusalIsReportedAndTriedAgainUntilTheAppMayLook`, `thereIsOneTryAtATime`,
+  `machinesAreReportedAgainAfterARefusal`, `machinesStayListedWhileBrowsingFails`.
+- [x] **Step 3: `LibraryModel` carries out the effects.** Tests, with the real provider behind it:
+  `aSearchGoesOnUntilTheLibraryLeavesTheScreen`, `aSessionOverTheLibraryPausesItsSearch`,
+  `everyRefreshEnds`, `aSearchWhoseBrowsingAlwaysFailsSaysThatNothingWasFound`, and
+  `allowingAccessFindsComputersWhateverHappensMeanwhile`: each of five things iOS may do while it asks, with
+  the app leaving the front or not, and no tap but Allow.
+- [x] **Step 4: The app.** `AppLifecycle` passes on the background too. Settings keeps Search at Startup
+  alone, and the string "Search Continuously" goes. UI tests: `testASearchPausesInTheBackgroundAndResumes`,
+  `testASecondLibraryWindowLeavesTheSearchAloneOnIPad`, `testSearchingUnaskedIsOffUntilTurnedOn`.
+- [x] **Step 5: The tests notice broken rules.** In a copy of the package, break one rule of `LibrarySearch`
+  or of the provider at a time. Expected: at least one test fails each time.
+
+### Task 9: Verification
 
 What has been run, on which commit and with what result, is in the pull request.
 
-- [x] **Step 1: The project review** (`.agents/skills/project-review`). Expected: every finding fixed or
+- [ ] **Step 1: The project review** (`.agents/skills/project-review`). Expected: every finding fixed or
   answered in the pull request. Run it again if the code changes. The commits up to `66bfcbe` have no
   `Assisted-by` tag and keep that, by the owner's decision not to rewrite the branch. A branch for the
   original project needs the tag on every commit.
-- [x] **Step 2: All package tests.** Run: `Scripts/test.sh`. Expected: "passed" for every package.
-- [x] **Step 3: The string catalogues.** Run: `Scripts/sync-string-catalogs.py` after a build. Expected:
+- [ ] **Step 2: All package tests.** Run: `Scripts/test.sh`. Expected: "passed" for every package.
+- [ ] **Step 3: The string catalogues.** Run: `Scripts/sync-string-catalogs.py` after a build. Expected:
   no changes.
-- [x] **Step 4: The whole UI suite without a failure.** Run: `Scripts/ui-test.sh`, with no other
+- [ ] **Step 4: The whole UI suite without a failure.** Run: `Scripts/ui-test.sh`, with no other
   simulator open and no heavy work on the Mac. Expected: `** TEST EXECUTE SUCCEEDED **` for the iPhone
   and the iPad. Run again if the code changes.
 - [ ] **Step 5: A device.** Remove the app, install it and open it: iOS asks nothing. Tap Search This
-  Network, leave the question up for more than 10 s, tap Allow. Expected: until then the library shows
-  that it is searching, and afterwards Macs appear without a second tap. If not, one of the open cases
-  under the spec's Constraints applies. Repeat with Don't Allow. Expected: the library says that access is
-  off, and goes on saying so without a break when the app is left and comes back.
+  Network, leave the question up for more than 10 s, tap Allow. Expected: Macs appear without a second
+  tap. Note what the library shows behind the question; the spec's Constraints list what is possible.
+  Repeat with Don't Allow. Expected: the library says that access is off, and goes on saying so without a
+  break and without another question, also when the app is left and comes back. Then allow access in
+  Settings. Expected: Macs appear on return.
 - [ ] **Step 6: The live test**, on a device with the app removed first:
   `testFreshInstallAsksAboutTheLocalNetworkAtTheFirstSearch`, run as the `live-testing` skill describes.
   Expected: PASS.
