@@ -330,10 +330,11 @@ final class SessionFlowTests: XCTestCase {
         app.buttons["discovered-Search 1"].firstMatch.waitToExist()
         XCTAssertFalse(app.buttons["discovered-Search 2"].firstMatch.waitForExistence(timeout: 5), "the search began again")
 
-        // Simulators lose a hardware key now and then, most often the first after a launch.
-        for _ in 0..<3 where libraries.count == 2 {
+        // Simulators often lose ⌘W here, and sometimes twice in a row. A window that is only slow to go
+        // gets its time: the next press would close the other one.
+        for _ in 0..<6 where libraries.count == 2 {
             app.typeKey("w", modifierFlags: .command)
-            _ = libraries.element(boundBy: 1).waitForNonExistence(timeout: 5)
+            _ = libraries.element(boundBy: 1).waitForNonExistence(timeout: 10)
         }
         expectWindows(1)
         XCUIDevice.shared.press(.home)
