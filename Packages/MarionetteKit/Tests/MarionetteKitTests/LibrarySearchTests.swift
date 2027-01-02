@@ -13,6 +13,10 @@ private struct Library {
     private(set) var waits: Set<LibrarySearch.Wait> = []
     private(set) var announced: [LibraryModel.SearchOutcome] = []
 
+    init(isShown: Bool = true) {
+        if isShown { handle(.shown(true)) }
+    }
+
     var state: LibraryModel.DiscoveryState { search.state }
     var names: [String] { search.computers.map(\.name) }
 
@@ -68,30 +72,43 @@ private let inFront = LibrarySearch.Event.becameActive(searchesAtLaunch: false)
         #expect(library.isBrowsing && library.browses == 1 && library.waits.isEmpty, "nothing is left that could end it")
     }
 
-    @Test(arguments: [LibrarySearch.Event.covered(true), .enteredBackground])
+    @Test(arguments: [LibrarySearch.Event.covered(true), .shown(false)])
     func nothingGoesOnWhileNobodyCanSeeTheLibrary(leaves: LibrarySearch.Event) {
-        let returns = leaves == .enteredBackground ? inFront : .covered(false)
+        let returns = leaves == .shown(false) ? LibrarySearch.Event.shown(true) : .covered(false)
         var library = settled("A", "B")
         library.handle(leaves)
         #expect(!library.isBrowsing && library.waits.isEmpty)
         library.handle(returns)
         #expect(library.isBrowsing && library.browses == 2)
-        // What was there stays until the first answers have had their time, and nothing else shows.
+        // What was there stays until it has had its time to answer, and nothing else shows.
         #expect(library.state == .searched && library.names == ["A", "B"])
         library.handle(.discovery(.started))
+        #expect(library.waits == [.answersAgain])
         library.hear("B")
         #expect(library.state == .searched && library.names == ["A", "B"])
-        library.handle(.timeIsUp(.firstAnswers))
+        library.handle(.timeIsUp(.answersAgain))
         #expect(library.names == ["B"])
+    }
+
+    /// Nobody asked for a new look, so a Mac that is slow to say where it is must not go and come back.
+    @Test func thoseWhoWereThereGetASecondChanceToAnswer() {
+        let second = NetworkBonjourBrowser().resolveTimeout + BonjourDiscoveryProvider().retryDelay(1)
+        #expect(LibrarySearch.Wait.answersAgain.duration > second)
+        // With nobody listed there is nobody to wait for.
+        var library = settled()
+        library.handle(.covered(true), .covered(false), .discovery(.started))
+        #expect(library.waits == [.firstAnswers])
     }
 
     @Test func aSearchResumesOnlyWhenNothingIsInTheWay() {
         var library = settled("A")
-        library.handle(.covered(true), .resignedActive, .enteredBackground, inFront)
+        library.handle(.covered(true), .resignedActive, .shown(false), .shown(true), inFront)
         #expect(!library.isBrowsing, "the session is still there")
-        library.handle(.resignedActive, .enteredBackground, .covered(false))
+        library.handle(.resignedActive, .shown(false), .covered(false))
         #expect(!library.isBrowsing, "the session ended in the background")
         library.handle(inFront)
+        #expect(!library.isBrowsing, "the app is in front with another window")
+        library.handle(.shown(true))
         #expect(library.isBrowsing && library.browses == 2)
     }
 
@@ -116,7 +133,7 @@ private let inFront = LibrarySearch.Event.becameActive(searchesAtLaunch: false)
 
     @Test func comingBackStartsNoSearchThatWasNotAskedFor() {
         var library = Library()
-        library.handle(inFront, .covered(true), .covered(false), .resignedActive, .enteredBackground, .becameActive(searchesAtLaunch: true))
+        library.handle(inFront, .covered(true), .covered(false), .resignedActive, .shown(false), .shown(true), .becameActive(searchesAtLaunch: true))
         #expect(library.browses == 0 && library.state == .idle, "the setting is for the next launch")
     }
 
@@ -136,13 +153,13 @@ private let inFront = LibrarySearch.Event.becameActive(searchesAtLaunch: false)
         #expect(library.announced == [.found(1)])
     }
 
-    /// The app can open a session as it is launched.
-    @Test func aSearchAtLaunchBehindASessionStartsAfterIt() {
-        var library = Library()
-        library.handle(.covered(true), .becameActive(searchesAtLaunch: true))
+    /// The app can open a session as it is launched, or come up with another window than the library's.
+    @Test(arguments: [false, true]) func aSearchAtLaunchStartsWhenTheLibraryIsThereToBeSeen(isShown: Bool) {
+        var library = Library(isShown: isShown)
+        library.handle(.covered(isShown), .becameActive(searchesAtLaunch: true))
         #expect(!library.isBrowsing)
-        library.handle(.covered(false))
-        #expect(library.isBrowsing && library.state == .searching)
+        library.handle(.covered(false), .shown(true))
+        #expect(library.isBrowsing && library.browses == 1 && library.state == .searching)
     }
 
     @Test func lookingAgainKeepsWhatWasFoundUntilTheFirstAnswersAreIn() {
@@ -150,6 +167,7 @@ private let inFront = LibrarySearch.Event.becameActive(searchesAtLaunch: false)
         library.handle(.asked)
         #expect(library.state == .searching && library.names == ["A", "C"] && library.browses == 2)
         library.handle(.discovery(.started))
+        #expect(library.waits == [.firstAnswers], "the person waits for them")
         library.hear("B")
         #expect(library.names == ["A", "B", "C"], "in order, however late one answers")
         library.handle(.timeIsUp(.firstAnswers))
@@ -196,6 +214,14 @@ private let inFront = LibrarySearch.Event.becameActive(searchesAtLaunch: false)
         #expect(library.announced == [.found(1), .denied])
     }
 
+    /// The end of that wait would say that nobody is there.
+    @Test func aRefusalEndsTheWaitForAnswers() {
+        for var library in [settled("A"), settled()] {
+            library.handle(.covered(true), .covered(false), .discovery(.started), .discovery(.permissionDenied))
+            #expect(library.waits == [.question])
+        }
+    }
+
     @Test func aDenialThatIsTakenBackAtOnceIsNotShown() {
         var library = Library()
         library.handle(inFront, .asked, .discovery(.permissionDenied), .discovery(.started))
@@ -208,7 +234,7 @@ private let inFront = LibrarySearch.Event.becameActive(searchesAtLaunch: false)
         found.hear()
         found.hear("B")
         #expect(found.names == ["A", "B"], "they all have to answer anew, and get the time for it")
-        found.handle(.timeIsUp(.firstAnswers))
+        found.handle(.timeIsUp(.answersAgain))
         #expect(found.names == ["B"])
     }
 
@@ -266,7 +292,7 @@ private let inFront = LibrarySearch.Event.becameActive(searchesAtLaunch: false)
         library.hear()
         library.hear("B")
         #expect(library.announced == [.found(0), .found(1)])
-        library.handle(.covered(true), .covered(false), .discovery(.started), .timeIsUp(.firstAnswers))
+        library.handle(.covered(true), .covered(false), .discovery(.started), .timeIsUp(.answersAgain))
         #expect(library.announced.count == 2, "a search that resumes is not a new one")
         // One that had found nothing has news once its first answers have had their time.
         var empty = settled()
@@ -301,7 +327,7 @@ private let inFront = LibrarySearch.Event.becameActive(searchesAtLaunch: false)
         var library = Library()
         var access: Access
         var macs: Set<String> = []
-        var (isActive, isInBackground, isCovered) = (false, false, false)
+        var (isActive, isShown, isCovered) = (false, true, false)
         var hasAsked = false
         /// What the browsing that goes on has passed on.
         var (isStarted, told) = (false, Set<String>?.none)
@@ -310,7 +336,7 @@ private let inFront = LibrarySearch.Event.becameActive(searchesAtLaunch: false)
             self.access = access
         }
 
-        var isOnScreen: Bool { !isInBackground && !isCovered }
+        var isOnScreen: Bool { isShown && !isCovered }
 
         mutating func handle(_ event: LibrarySearch.Event) {
             let browses = library.browses
@@ -361,14 +387,14 @@ private let inFront = LibrarySearch.Event.becameActive(searchesAtLaunch: false)
                     world.hasAsked = true
                     world.handle(.asked)
                 case 1:
-                    (world.isActive, world.isInBackground) = (true, false)
+                    world.isActive = true
                     world.handle(inFront)
                 case 2:
                     world.isActive = false
                     world.handle(.resignedActive)
-                case 3 where !world.isActive:
-                    world.isInBackground = true
-                    world.handle(.enteredBackground)
+                case 3:
+                    world.isShown.toggle()
+                    world.handle(.shown(world.isShown))
                 case 4:
                     world.isCovered.toggle()
                     world.handle(.covered(world.isCovered))
@@ -392,8 +418,9 @@ private let inFront = LibrarySearch.Event.becameActive(searchesAtLaunch: false)
                 if wasDenied, step != 0, world.access == .refused, step != 7 { #expect(library.state == .denied, trace()) }
             }
             // Left alone with the library, the person sees what is so.
-            (world.isActive, world.isInBackground, world.isCovered) = (true, false, false)
+            (world.isActive, world.isShown, world.isCovered) = (true, true, false)
             world.handle(.covered(false))
+            world.handle(.shown(true))
             world.handle(inFront)
             world.letTimePass()
             guard world.hasAsked else {

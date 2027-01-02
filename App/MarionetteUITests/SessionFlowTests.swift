@@ -310,21 +310,32 @@ final class SessionFlowTests: XCTestCase {
         XCTAssertTrue(app.wait(for: .runningBackground, timeout: 20))
         app.activate()
         app.buttons["discovered-Search 2"].waitToExist()
-        // It shows who is there now, and not the computer of the first time any more.
-        XCTAssertTrue(app.buttons["discovered-Search 1"].waitForNonExistence(timeout: 10))
+        // The computer of the first time is given 10 s to answer again.
+        XCTAssertTrue(app.buttons["discovered-Search 1"].waitForNonExistence(timeout: 20))
     }
 
-    /// A library window that another one covers is not the app leaving the screen.
+    /// The search is for all the library's windows: another one that covers the first does not pause it,
+    /// and one that is closed does not keep it going.
     @MainActor
     func testASecondLibraryWindowLeavesTheSearchAloneOnIPad() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "windows of their own are an iPad feature")
         let app = XCUIApplication.marionette(scenario: "numbered-searches", extra: ["-MarionetteSecondWindow"])
         app.buttons["search-network"].waitToExist().tap()
         let libraries = app.navigationBars.matching(identifier: "Computers")
-        let opened = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in libraries.count == 2 }, object: nil)
-        XCTAssertEqual(XCTWaiter().wait(for: [opened], timeout: 10), .completed, "a second library window should open")
+        func expectWindows(_ count: Int) {
+            let reached = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in libraries.count == count }, object: nil)
+            XCTAssertEqual(XCTWaiter().wait(for: [reached], timeout: 10), .completed, "\(libraries.count) library windows, not \(count)")
+        }
+        expectWindows(2)
         app.buttons["discovered-Search 1"].firstMatch.waitToExist()
         XCTAssertFalse(app.buttons["discovered-Search 2"].firstMatch.waitForExistence(timeout: 5), "the search began again")
+
+        app.typeKey("w", modifierFlags: .command)
+        expectWindows(1)
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 20))
+        app.activate()
+        app.buttons["discovered-Search 2"].firstMatch.waitToExist()
     }
 
     /// At the largest text size the whole empty library is taller than a phone's screen.

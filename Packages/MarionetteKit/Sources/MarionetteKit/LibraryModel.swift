@@ -63,6 +63,8 @@ public final class LibraryModel {
     private var search = LibrarySearch()
     @ObservationIgnored private var browsing: Task<Void, Never>?
     @ObservationIgnored private var waits: [LibrarySearch.Wait: Task<Void, Never>] = [:]
+    /// The library's windows that are on screen.
+    @ObservationIgnored private var windows: Set<UUID> = []
     /// A search waits for the system to let it look. Another one can be started meanwhile, should the
     /// system never answer.
     public var isWaitingForAccess: Bool { search.isWaitingForAccess }
@@ -189,15 +191,20 @@ public final class LibraryModel {
         for await isAwaited in Observations({ self.search.awaitsFirstAnswers }) where !isAwaited { return }
     }
 
+    /// Each window with the library in it says whether it is on screen. While none is, the network is
+    /// left alone: the app can be in front with a window that shows something else.
+    public func window(_ id: UUID, isOnScreen: Bool) {
+        if isOnScreen { windows.insert(id) } else { windows.remove(id) }
+        handle(.shown(!windows.isEmpty))
+    }
+
     /// Says whether a session covers the library. The network is left alone for as long as it does.
     public func sessionCoversLibrary(_ isCovered: Bool) {
         handle(.covered(isCovered))
     }
 
-    // MARK: App life cycle
-
-    /// The first time, the search of ``searchesAtLaunch`` starts. Later, one that was paused resumes, and
-    /// one that was refused tries again: access can have been allowed in Settings.
+    /// The first time, the search of ``searchesAtLaunch`` starts. Later, one that was refused tries
+    /// again: access can have been allowed in Settings.
     public func applicationDidBecomeActive() {
         handle(.becameActive(searchesAtLaunch: searchesAtLaunch))
     }
@@ -206,10 +213,6 @@ public final class LibraryModel {
     /// are answered (the one about notifications, iOS 27.3 simulator). A search goes on behind them.
     public func applicationWillResignActive() {
         handle(.resignedActive)
-    }
-
-    public func applicationDidEnterBackground() {
-        handle(.enteredBackground)
     }
 
     private func handle(_ event: LibrarySearch.Event) {

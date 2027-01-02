@@ -197,7 +197,8 @@ public struct BonjourDiscoveryProvider: DiscoveryProvider {
         private enum Input: Sendable {
             case access(BonjourAccess)
             case browse(BonjourBrowseEvent)
-            case tryAgain
+            /// The time of a try has come.
+            case tryAgain(ContinuousClock.Instant)
             case resolved(BonjourService, BonjourAddress?)
         }
 
@@ -210,7 +211,8 @@ public struct BonjourDiscoveryProvider: DiscoveryProvider {
                 await withDiscardingTaskGroup { group in
                     let (inputs, input) = AsyncStream<Input>.makeStream()
                     var hasAccess = false
-                    var (isAsking, isBrowsing, willTryAgain) = (false, false, false)
+                    var (isAsking, isBrowsing) = (false, false)
+                    var nextTry: ContinuousClock.Instant?
                     var failures = 0
                     func ask() {
                         isAsking = true
@@ -227,13 +229,15 @@ public struct BonjourDiscoveryProvider: DiscoveryProvider {
                         if !isBrowsing { browse() }
                         output.yield(.started)
                     }
-                    /// One at a time: browsing and the question about access can both be refused.
+                    /// One at a time, and the earlier of two: browsing and the question about access can
+                    /// both be refused, and browsing that failed waits for longer than that.
                     func tryAgain(after delay: Duration) {
-                        guard !willTryAgain else { return }
-                        willTryAgain = true
+                        let time = ContinuousClock.now + delay
+                        if let nextTry, nextTry <= time { return }
+                        nextTry = time
                         group.addTask {
-                            try? await Task.sleep(for: delay)
-                            input.yield(.tryAgain)
+                            try? await Task.sleep(until: time)
+                            input.yield(.tryAgain(time))
                         }
                     }
                     // Side by side: a browser says nothing while the system asks the person, nor when it
@@ -283,8 +287,9 @@ public struct BonjourDiscoveryProvider: DiscoveryProvider {
                             isBrowsing = false
                             failures += 1
                             tryAgain(after: retryDelay(failures))
-                        case .tryAgain:
-                            willTryAgain = false
+                        case .tryAgain(let time):
+                            guard time == nextTry else { continue }
+                            nextTry = nil
                             if !hasAccess, !isAsking { ask() }
                             if !isBrowsing { browse() }
                         case .resolved(let service, let address):

@@ -14,6 +14,7 @@ struct MarionetteApp: App {
         WindowGroup(id: "library") {
             RootView(bootstrap: bootstrap) { environment in
                 LibraryView(environment: environment)
+                    .modifier(LibraryWindow(library: environment.library))
                     .modifier(SecondLibraryWindow(environment: environment))
             }
             // Main window only: an attached monitor belongs to the app, not to a window.
@@ -87,10 +88,7 @@ private final class AppLifecycle {
                 $0.sessions.applicationWillResignActive()
                 $0.library.applicationWillResignActive()
             }),
-            (UIApplication.didEnterBackgroundNotification, {
-                $0.didEnterBackground()
-                $0.library.applicationDidEnterBackground()
-            }),
+            (UIApplication.didEnterBackgroundNotification, { $0.didEnterBackground() }),
             (UIApplication.willEnterForegroundNotification, { $0.willEnterForeground() }),
             (UIApplication.didBecomeActiveNotification, {
                 $0.sessions.applicationDidBecomeActive()
@@ -187,6 +185,19 @@ private struct RootView<Content: View>: View {
             if ProcessInfo.processInfo.arguments.contains("-MarionetteMeasurePasteboard") { await PasteboardMeasurement.run() }
         }
         #endif
+    }
+}
+
+/// Tells the library whether this window of it is on screen.
+private struct LibraryWindow: ViewModifier {
+    let library: LibraryModel
+    @State private var id = UUID()
+    @Environment(\.scenePhase) private var scenePhase
+
+    func body(content: Content) -> some View {
+        content.onChange(of: scenePhase != .background, initial: true) { _, isOnScreen in
+            library.window(id, isOnScreen: isOnScreen)
+        }
     }
 }
 

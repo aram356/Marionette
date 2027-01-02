@@ -324,16 +324,16 @@ private final class SteppedClock: AppClock {
 
     /// Browsing and the registration are both refused each time. Were each to be followed by a try of its
     /// own, there would soon be any number of them.
-    @Test(.timeLimit(.minutes(1))) func thereIsOneTryAtATime() async throws {
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true]) func thereIsOneTryAtATime(theFirstIsSooner: Bool) async throws {
         let browser = ScriptedBrowser()
         browser.decide(.refused)
         browser.replyAtOnce(.permissionDenied)
-        // The second of two would come after the first has been refused.
+        // The later of two would come after the other has been refused.
         let refusals = Mutex(0)
         let delay = { @Sendable (_: Int) -> Duration in
             refusals.withLock { count in
                 count += 1
-                return .milliseconds(count % 2 == 0 ? 35 : 20)
+                return .milliseconds((count % 2 == 1) == theFirstIsSooner ? 20 : 35)
             }
         }
         let began = ContinuousClock.now
@@ -343,6 +343,25 @@ private final class SteppedClock: AppClock {
         defer { consumer.cancel() }
         await eventually { browser.browsedTypes.count >= 11 }
         #expect(ContinuousClock.now - began >= .milliseconds(200))
+    }
+
+    /// Browsing that keeps failing is tried less and less often. Access that is off must not wait for that,
+    /// whichever of the two comes first.
+    @Test(.timeLimit(.minutes(1))) func aRefusalIsTriedAgainSoonAfterManyFailures() async throws {
+        let browser = ScriptedBrowser()
+        browser.decide(nil)
+        browser.replyAtOnce(.failed("there is no network"))
+        let consumer = Task {
+            let provider = BonjourDiscoveryProvider(browser: browser, retryDelay: { $0 == 1 ? .milliseconds(5) : .seconds(600) })
+            for await _ in provider.browse() {}
+        }
+        defer { consumer.cancel() }
+        await eventually { browser.browsedTypes.count == 2 }
+        // The second failure has to be in before the refusal, and nothing tells from outside.
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(browser.browsedTypes.count == 2)
+        browser.decide(.refused)
+        await eventually { browser.browsedTypes.count >= 20 }
     }
 
     /// The browser itself says nothing in any of these cases.
@@ -487,13 +506,18 @@ private final class SteppedClock: AppClock {
     ])
     private let clock = SteppedClock()
     private let firstAnswersTime = Duration.seconds(1.5)
+    private let againTime = Duration.seconds(10)
     private let questionTime = Duration.seconds(1)
+    private let window = UUID()
 
+    /// With its window on screen.
     private func library(defaults: UserDefaults? = nil) throws -> LibraryModel {
-        LibraryModel(
+        let library = LibraryModel(
             repository: ComputerRepository(container: try ComputerRepository.makeContainer(inMemory: true)), secrets: InMemorySecretStore(),
             discovery: BonjourDiscoveryProvider(browser: browser, retryDelay: { _ in .milliseconds(5) }), clock: clock, defaults: defaults
         )
+        library.window(window, isOnScreen: true)
+        return library
     }
 
     /// Searches, and waits for the first answers.
@@ -515,21 +539,36 @@ private final class SteppedClock: AppClock {
         try await waitUntil { library.discovered.map(\.name) == ["Build Server"] }
         #expect(!clock.isWaiting && browser.browsedTypes.count == 1, "nothing is left that could end it")
 
-        library.applicationWillResignActive()
-        library.applicationDidEnterBackground()
+        library.window(window, isOnScreen: false)
         try await waitUntil { !browser.isBrowsed }
         #expect(library.discovered.map(\.name) == ["Build Server"])
-        library.applicationDidBecomeActive()
+        library.window(window, isOnScreen: true)
         try await waitUntil { browser.isBrowsed }
         // Nobody answers this time.
-        try await clock.pass(firstAnswersTime)
+        try await clock.pass(againTime)
         try await waitUntil { library.discovered.isEmpty }
         #expect(browser.browsedTypes.count == 2)
         // Looking again takes the place of what goes on.
         library.startDiscovery()
         try await waitUntil { browser.browsedTypes.count == 3 && browser.browses == 1 && clock.isWaiting(for: firstAnswersTime) }
-        library.applicationDidEnterBackground()
+        library.window(window, isOnScreen: false)
         try await waitUntil { !browser.isBrowsed && !clock.isWaiting }
+    }
+
+    @Test func aSearchGoesOnForAsLongAsOneOfTheWindowsIsOnScreen() async throws {
+        let library = try library()
+        try await search(library, finding: "Studio Mac")
+        let second = UUID()
+        for isOnScreen in [true, true, false, true] { library.window(second, isOnScreen: isOnScreen) }
+        library.window(window, isOnScreen: false)
+        #expect(browser.isBrowsed && browser.browsedTypes.count == 1)
+        library.window(second, isOnScreen: false)
+        try await waitUntil { !browser.isBrowsed }
+        library.applicationDidBecomeActive()
+        library.startDiscovery()
+        library.window(second, isOnScreen: true)
+        try await waitUntil { browser.isBrowsed }
+        #expect(browser.browsedTypes.count == 2, "not while only another window of the app is there")
     }
 
     @Test func aSessionOverTheLibraryPausesItsSearch() async throws {
@@ -537,6 +576,7 @@ private final class SteppedClock: AppClock {
             arguments: ["Marionette", "-MarionetteUITestMode", "-MarionetteScenario", "numbered-searches"], pasteboard: InMemoryPasteboard()
         )
         let (library, sessions) = (environment.library, environment.sessions)
+        library.window(window, isOnScreen: true)
         library.startDiscovery()
         try await waitUntil { library.discovered.map(\.name) == ["Search 1"] }
         let session = sessions.open(.demo)

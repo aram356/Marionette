@@ -81,7 +81,9 @@ import Testing
     private func makeLibrary(discovery: SimulatedDiscoveryProvider = SimulatedDiscoveryProvider(delay: .milliseconds(5))) throws -> (LibraryModel, InMemorySecretStore) {
         let repository = ComputerRepository(container: try ComputerRepository.makeContainer(inMemory: true))
         let secrets = InMemorySecretStore()
-        return (LibraryModel(repository: repository, secrets: secrets, discovery: discovery, clock: FixedClock()), secrets)
+        let library = LibraryModel(repository: repository, secrets: secrets, discovery: discovery, clock: FixedClock())
+        library.window(UUID(), isOnScreen: true)
+        return (library, secrets)
     }
 
     /// New computers ask for a display shaped like the device; the seeded test computers keep the

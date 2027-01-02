@@ -8,7 +8,7 @@
 /// network in here.
 ///
 /// A search that was asked for goes on for as long as the library is on screen, and resumes when it is
-/// on screen again.
+/// on screen again. Until the first ``Event/shown(_:)`` it is not.
 struct LibrarySearch: Sendable {
     enum Event: Sendable, Hashable {
         /// The person asks for a search, in place of the one that runs if there is one.
@@ -17,7 +17,8 @@ struct LibrarySearch: Sendable {
         case becameActive(searchesAtLaunch: Bool)
         /// The app is not in front, and may still be visible: behind a question of the system, say.
         case resignedActive
-        case enteredBackground
+        /// A window with the library in it is on screen, or none is any more.
+        case shown(Bool)
         /// A session covers the library, or no longer does.
         case covered(Bool)
         case discovery(DiscoveryEvent)
@@ -27,12 +28,18 @@ struct LibrarySearch: Sendable {
     enum Wait: Sendable, Hashable, CaseIterable {
         /// For the first answers. Machines that are awake answer well within it.
         case firstAnswers
+        /// For those that were listed when a search was paused, which then resumes unseen: one that is
+        /// slow to answer, or a network that is just coming back, must not take them off the list.
+        /// ``BonjourDiscoveryProvider`` gives a machine 5 s to say where it is and asks again 2 s later;
+        /// this leaves time for the second answer.
+        case answersAgain
         /// For the system's question, which may come up only after the search that raises it was refused.
         case question
 
         var duration: Duration {
             switch self {
             case .firstAnswers: .seconds(1.5)
+            case .answersAgain: .seconds(10)
             case .question: .seconds(1)
             }
         }
@@ -60,8 +67,7 @@ struct LibrarySearch: Sendable {
 
     /// The latest report of the browsing that goes on.
     private var reported: [DiscoveredComputer] = []
-    /// The first answers have had their time: ``computers`` is who is there, and no longer also who was
-    /// there before.
+    /// Those who were there before have had their time to answer: ``computers`` is who is there now.
     private var isSettled = false
     /// The system's latest word is that the app may not use the network.
     private var isRefused = false
@@ -69,9 +75,9 @@ struct LibrarySearch: Sendable {
 
     private var isActive = true
     private var hasBeenActive = false
-    private var isInBackground = false
+    private var isShown = false
     private var isCovered = false
-    private var isOnScreen: Bool { !isInBackground && !isCovered }
+    private var isOnScreen: Bool { isShown && !isCovered }
 
     /// The library says that it is searching, and is there to say so.
     var awaitsFirstAnswers: Bool { state == .searching && isOnScreen }
@@ -91,33 +97,34 @@ struct LibrarySearch: Sendable {
                 want(isAskedFor: false)
                 looksAgain = true
             }
-            (isActive, hasBeenActive, isInBackground) = (true, true, false)
+            (isActive, hasBeenActive) = (true, true)
             // Access can have been allowed meanwhile, in Settings or by answering the question.
             if isRefused { looksAgain = true }
         case .resignedActive:
             isActive = false
             effects += cancel(.question)
-        case .enteredBackground:
-            isInBackground = true
+        case .shown(let isShown):
+            self.isShown = isShown
         case .covered(let isCovered):
             self.isCovered = isCovered
         case .discovery(.started):
             isRefused = false
-            effects += cancel(.question) + start(.firstAnswers)
+            let resumesUnseen = state == .searched && !computers.isEmpty
+            effects += cancel(.question) + start(resumesUnseen ? .answersAgain : .firstAnswers)
         case .discovery(.results(let computers)):
             reported = computers
             self.computers = isSettled ? computers : Self.merging(computers, into: self.computers)
             if state == .denied, !computers.isEmpty { state = .searching }
         case .discovery(.permissionDenied):
             (isRefused, isSettled, reported) = (true, false, [])
-            effects += cancel(.firstAnswers)
+            effects += cancel(.firstAnswers) + cancel(.answersAgain)
             if isActive, state != .denied, !waits.contains(.question) { effects += start(.question) }
-        case .timeIsUp(.firstAnswers):
-            waits.remove(.firstAnswers)
-            (isSettled, computers, state) = (true, reported, .searched)
         case .timeIsUp(.question):
             waits.remove(.question)
             (computers, state) = ([], .denied)
+        case .timeIsUp(let wait):
+            waits.remove(wait)
+            (isSettled, computers, state) = (true, reported, .searched)
         }
         if isWanted {
             if isOnScreen, looksAgain || !wasOnScreen {
