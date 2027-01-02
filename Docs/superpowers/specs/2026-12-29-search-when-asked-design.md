@@ -78,7 +78,7 @@ For the first search, during which iOS asks for Local Network access:
 - Browsing that fails is tried again every **2 s**. It then starts from scratch, since Macs can have left
   or moved meanwhile, and those that were listed get the same 10 s. Failing again does not prolong them.
 - Computers are listed by name, however late they answer.
-- A machine that has been renamed is listed once, under its new name.
+- A machine that has been renamed or has moved to another address is listed once, as it is now.
 
 ### The Local Network question
 
