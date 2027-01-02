@@ -2706,16 +2706,6 @@
         }
       }
     },
-    "Search Continuously" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "持续搜索"
-          }
-        }
-      }
-    },
     "Search This Network" : {
       "localizations" : {
         "zh-Hans" : {

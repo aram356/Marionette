@@ -166,6 +166,7 @@ public final class AppEnvironment {
             library?.activeComputerIDs = sessions?.activeComputerIDs ?? []
             library?.reload()
         }
+        sessions.onPresentedChange = { [weak library] in library?.sessionCoversLibrary($0) }
     }
 
     /// The environment for a launch: simulated when the arguments name a scenario or ask for UI-test

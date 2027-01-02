@@ -85,13 +85,16 @@ private final class AppLifecycle {
         let handlers: [(Notification.Name, @MainActor (AppLifecycle) -> Void)] = [
             (UIApplication.willResignActiveNotification, {
                 $0.sessions.applicationWillResignActive()
-                $0.library.appIsInFront(false)
+                $0.library.applicationWillResignActive()
             }),
-            (UIApplication.didEnterBackgroundNotification, { $0.didEnterBackground() }),
+            (UIApplication.didEnterBackgroundNotification, {
+                $0.didEnterBackground()
+                $0.library.applicationDidEnterBackground()
+            }),
             (UIApplication.willEnterForegroundNotification, { $0.willEnterForeground() }),
             (UIApplication.didBecomeActiveNotification, {
                 $0.sessions.applicationDidBecomeActive()
-                $0.library.appIsInFront(true)
+                $0.library.applicationDidBecomeActive()
             }),
         ]
         for (name, handler) in handlers {
@@ -102,16 +105,14 @@ private final class AppLifecycle {
                 }
             })
         }
-        library.onOutcome = { [sessions] outcome in
-            // Over a session it would be about something that is not on screen.
-            guard sessions.presented == nil else { return }
+        library.onOutcome = { outcome in
             // The button that VoiceOver was on may have gone, and what it reads next would cut this off.
             var announcement = AttributedString(outcome.announcement)
             announcement.accessibilitySpeechAnnouncementPriority = .high
             AccessibilityNotification.Announcement(announcement).post()
         }
         // The app may have become active while its environment was being made.
-        if UIApplication.shared.applicationState == .active { library.appIsInFront(true) }
+        if UIApplication.shared.applicationState == .active { library.applicationDidBecomeActive() }
     }
 
     /// Keeps the sessions connected (suspended) for a grace period, then ends them cleanly; they
@@ -196,8 +197,7 @@ private struct SecondLibraryWindow: ViewModifier {
 
     func body(content: Content) -> some View {
         content.onChange(of: environment.library.discoveryState) { _, state in
-            // The first answers are in, and the search goes on. One window more is enough: if the
-            // search starts over as it opens, this comes by again.
+            // The first answers are in, and the search goes on. One window more is enough.
             guard environment.options.opensSecondWindow, state == .searched,
                   UIApplication.shared.connectedScenes.count == 1 else { return }
             openWindow(id: "library")

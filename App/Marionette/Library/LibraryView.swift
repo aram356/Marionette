@@ -210,7 +210,7 @@ struct LibraryView: View {
         } actions: {
             VStack(spacing: 12) {
                 Group {
-                    // Searching is of no use until access is on, and starts by itself on the way back.
+                    // Searching is of no use until access is on, and goes on by itself once it is.
                     if isDenied {
                         Button(action: openSettings) {
                             Label("Open Settings", systemImage: "gear")

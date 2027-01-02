@@ -12,11 +12,10 @@ public final class LibraryModel {
     public enum DiscoveryState: Sendable, Hashable {
         /// Not asked to look (yet).
         case idle
-        /// Looking, with the first answers still on their way, or waiting for the person to answer the
-        /// system's question about the local network.
+        /// Asked to look, with the first answers still on their way, or waiting for the person to answer
+        /// the system's question about the local network.
         case searching
-        /// The first answers have had their time. Later ones still show up for as long as the search
-        /// runs; see ``LibraryModel/searchesContinuously``.
+        /// The first answers have had their time. The list follows who comes and goes from now on.
         case searched
         /// The app is not allowed to use the local network.
         case denied
@@ -33,7 +32,7 @@ public final class LibraryModel {
     /// A saved computer as the grid shows it.
     public struct Item: Identifiable, Sendable, Hashable {
         public var record: ComputerRecord
-        /// Seen on the network by the current discovery pass.
+        /// Seen on the network by the search.
         public var isOnline: Bool
         /// A session with this computer is open.
         public var isActive: Bool
@@ -43,56 +42,17 @@ public final class LibraryModel {
     }
 
     public private(set) var records: [ComputerRecord] = []
-    public private(set) var discoveryState: DiscoveryState = .idle
-    /// Called with the outcome of a search that the person asked for, once its first answers have had
-    /// their time, and again if the first computer of all turns up later. Not for each one that comes
-    /// or goes, and not for a search that a setting started.
+    public var discoveryState: DiscoveryState { search.state }
+    /// Called with what a search that the person asked for has come to: once its first answers have had
+    /// their time, and again when that no longer holds, as when the first computer of all turns up.
+    /// Not for each one that comes or goes, and not for a search that started by itself.
     @ObservationIgnored public var onOutcome: ((SearchOutcome) -> Void)?
-    /// A search is made when the app is launched, once it is in front. Kept between launches, and
-    /// first applies to the next one. ``searchesContinuously`` includes it.
+    /// The search starts when the app is launched, once it is in front. Kept between launches, and
+    /// first applies to the next one.
     public var searchesAtLaunch: Bool {
         didSet { defaults?.set(searchesAtLaunch, forKey: Self.searchesAtLaunchKey) }
     }
     private static let searchesAtLaunchKey = "library.searchesAtLaunch"
-    /// A search runs for as long as the app does, from the moment this is turned on or the app is
-    /// launched. Looking again interrupts it for a fresh start. Without it a search lasts 10 s from when
-    /// the system allows it. Kept between launches.
-    public var searchesContinuously: Bool {
-        didSet {
-            guard searchesContinuously != oldValue else { return }
-            defaults?.set(searchesContinuously, forKey: Self.searchesContinuouslyKey)
-            if !searchesContinuously {
-                // One whose first answers are still on their way gets the time of any other search.
-                if !awaitsFirstAnswers { endSearch() } else if hasStarted { limitSearch() }
-            } else if discoveryTask == nil {
-                search(isAskedFor: false)
-            } else {
-                searchLimitTask?.cancel()
-                // The provider reports only changes, so nothing else would take away who has left.
-                if discoveryState == .searched { found = result }
-            }
-        }
-    }
-    private static let searchesContinuouslyKey = "library.searchesContinuously"
-
-    /// How long the first answers get. Machines that are awake answer well within it.
-    private static let firstAnswersTime = Duration.seconds(1.5)
-    /// How long a search that is not continuous lasts. ``BonjourDiscoveryProvider`` gives a machine
-    /// 5 s to say where it is and asks again 2 s later; this leaves time for the second answer.
-    private static let searchTime = Duration.seconds(10)
-    /// How long a denial waits for the system's question to come up and take the app out of front.
-    private static let questionTime = Duration.seconds(1)
-
-    /// What the library shows as on the network.
-    private var found: [DiscoveredComputer] = []
-    /// The latest report of the search that is running.
-    @ObservationIgnored private var reported: [DiscoveredComputer] = []
-    /// All that the search that is running has reported.
-    @ObservationIgnored private var gathered: [DiscoveredComputer] = []
-    /// What the library shows once the first answers have had their time. A continuous search shows
-    /// who is there now, any other all that it has found: it may end just after browsing failed,
-    /// which reports an empty network.
-    private var result: [DiscoveredComputer] { searchesContinuously ? reported : gathered }
 
     private let repository: ComputerRepository
     private let secrets: any SecretStore
@@ -100,35 +60,12 @@ public final class LibraryModel {
     private let clock: any AppClock
     private let owner: OwnerAuthentication
     private let defaults: UserDefaults?
-    private var discoveryTask: Task<Void, Never>?
-    /// Ends ``DiscoveryState/searching``.
-    private var firstAnswersTask: Task<Void, Never>?
-    /// Held until the system lets the search look: its time starts then, not while the person reads the
-    /// system's question.
-    private var start: AsyncStream<Void>.Continuation?
-    private var hasStarted: Bool { start == nil }
+    private var search = LibrarySearch()
+    @ObservationIgnored private var browsing: Task<Void, Never>?
+    @ObservationIgnored private var waits: [LibrarySearch.Wait: Task<Void, Never>] = [:]
     /// A search waits for the system to let it look. Another one can be started meanwhile, should the
     /// system never answer.
-    public var isWaitingForAccess: Bool { discoveryTask != nil && !hasStarted }
-    /// Shows a denial once it counts.
-    private var denialTask: Task<Void, Never>?
-    /// Ends a search that is not continuous.
-    private var searchLimitTask: Task<Void, Never>?
-    /// The app has been in front since it was launched.
-    @ObservationIgnored private var hasBeenInFront = false
-    /// The app has stopped being in front, and has not come back.
-    @ObservationIgnored private var isAway = false
-    /// The app stopped being in front during a search.
-    @ObservationIgnored private var wasInterrupted = false
-    /// The person started the search that runs, or ran last. It stays theirs when it starts over.
-    @ObservationIgnored private var isAskedFor = false
-    /// What ``onOutcome`` was last called with for that search.
-    @ObservationIgnored private var outcome: SearchOutcome?
-    /// A search runs, or has been refused while the app is away and starts over on return. For tests.
-    var isRunning: Bool { discoveryTask != nil }
-    /// A search runs whose first answers are still on their way. One that is tried again after a
-    /// denial leaves ``discoveryState`` at that.
-    private var awaitsFirstAnswers: Bool { discoveryTask != nil && discoveryState != .searched }
+    public var isWaitingForAccess: Bool { search.isWaitingForAccess }
     /// Identifiers of computers with an open session; supplied by the session store.
     public var activeComputerIDs: Set<UUID> = []
 
@@ -144,14 +81,13 @@ public final class LibraryModel {
         self.owner = owner
         self.defaults = defaults
         searchesAtLaunch = defaults?.bool(forKey: Self.searchesAtLaunchKey) ?? false
-        searchesContinuously = defaults?.bool(forKey: Self.searchesContinuouslyKey) ?? false
         reload()
     }
 
     // MARK: Saved computers
 
     public var items: [Item] {
-        let onlineHosts = Set(found.map { $0.host.lowercased() })
+        let onlineHosts = Set(search.computers.map { $0.host.lowercased() })
         return records.map {
             Item(record: $0, isOnline: !onlineHosts.isDisjoint(with: Self.hosts(of: $0)), isActive: activeComputerIDs.contains($0.id))
         }
@@ -236,188 +172,72 @@ public final class LibraryModel {
     /// Machines on the network that are not saved yet.
     public var discovered: [DiscoveredComputer] {
         let savedHosts = Set(records.flatMap(Self.hosts))
-        return found.filter { !savedHosts.contains($0.host.lowercased()) }
+        return search.computers.filter { !savedHosts.contains($0.host.lowercased()) }
     }
 
-    /// Looks for machines from scratch, because the person asks for it: the first search makes the
-    /// system ask for Local Network access. What an earlier search found stays until the first
-    /// answers have had their time, so the cards do not blink.
+    /// Looks for machines from scratch, because the person asks for it, and goes on for as long as the
+    /// library is on screen: the first search makes the system ask for Local Network access. What was
+    /// found before stays until the first answers have had their time, so the cards do not blink.
     public func startDiscovery() {
-        search(isAskedFor: true)
-    }
-
-    private func search(isAskedFor: Bool) {
-        self.isAskedFor = isAskedFor
-        outcome = nil
-        // After a denial too: the person sees that something happens.
-        discoveryState = .searching
-        browse()
-    }
-
-    /// A denial stays on screen until there is something else to show: most often there is not.
-    private func browse() {
-        cancelDiscovery()
-        if discoveryState != .denied { discoveryState = .searching }
-        awaitStart()
-        discoveryTask = Task { [weak self, discovery, clock] in
-            while !Task.isCancelled {
-                var isDenied = false
-                for await event in discovery.browse() {
-                    guard let self, !Task.isCancelled else { return }
-                    switch event {
-                    case .started:
-                        isDenied = false
-                        self.searchStarts()
-                    case .results(let computers):
-                        self.show(computers)
-                    case .permissionDenied:
-                        isDenied = true
-                        self.searchIsDenied()
-                    }
-                }
-                if isDenied {
-                    await self?.denialTask?.value
-                    guard let self, !Task.isCancelled, !self.wasInterrupted else { return }
-                    self.cancelDiscovery()
-                    return
-                }
-                // Browsing stopped by itself (the network went away, or the system dropped it while
-                // the app was in the background). Look again in a moment.
-                try? await clock.sleep(for: .seconds(2))
-                guard self != nil else { return }
-            }
-        }
-    }
-
-    private func awaitStart() {
-        let (started, start) = AsyncStream<Void>.makeStream()
-        self.start = start
-        firstAnswersTask?.cancel()
-        firstAnswersTask = Task { [weak self, clock] in
-            for await _ in started {}
-            try? await clock.sleep(for: Self.firstAnswersTime)
-            guard let self, !Task.isCancelled else { return }
-            self.discoveryState = .searched
-            self.found = self.result
-            self.report(.found(self.found.count))
-        }
-    }
-
-    /// The system lets the search look. Only the first time counts, and the first after a denial.
-    private func searchStarts() {
-        guard let start else { return }
-        self.start = nil
-        denialTask?.cancel()
-        start.finish()
-        discoveryState = .searching
-        if !searchesContinuously { limitSearch() }
-    }
-
-    /// The search that makes the system ask may be refused before the person has answered. It starts once
-    /// they have allowed it, or starts over when they come back from answering, so for a moment its
-    /// outcome stays open.
-    private func searchIsDenied() {
-        searchLimitTask?.cancel()
-        awaitStart()
-        (reported, gathered) = ([], [])
-        if discoveryState == .searched { discoveryState = .searching }
-        denialTask?.cancel()
-        guard !isAway else {
-            wasInterrupted = true
-            return
-        }
-        denialTask = Task { [weak self, clock] in
-            try? await clock.sleep(for: Self.questionTime)
-            guard let self, !Task.isCancelled, !self.wasInterrupted else { return }
-            self.found = []
-            self.discoveryState = .denied
-            self.report(.denied)
-        }
-    }
-
-    private func limitSearch() {
-        searchLimitTask = Task { [weak self, clock] in
-            try? await clock.sleep(for: Self.searchTime)
-            guard let self, !Task.isCancelled else { return }
-            self.endSearch()
-        }
-    }
-
-    /// Leaves the network alone and keeps what was found.
-    private func endSearch() {
-        discoveryTask?.cancel()
-        discoveryTask = nil
-    }
-
-    /// Tells the library whether the app is in front. The first time it is, the search of
-    /// ``searchesAtLaunch`` or ``searchesContinuously`` starts. A search cut short by leaving the app
-    /// starts over on return. The system's questions take the app out of front as well, some only for
-    /// the moment in which they are answered (the one about notifications, iOS 27.3 simulator).
-    ///
-    /// So does one that was denied, since access can be allowed in Settings. While it is not, the
-    /// system refuses again without asking.
-    public func appIsInFront(_ isInFront: Bool) {
-        isAway = !isInFront
-        guard isInFront else {
-            if awaitsFirstAnswers || (discoveryTask != nil && !searchesContinuously) { wasInterrupted = true }
-            return
-        }
-        let isFirst = !hasBeenInFront
-        hasBeenInFront = true
-        let startsOver = wasInterrupted || discoveryState == .denied
-        wasInterrupted = false
-        if startsOver {
-            browse()
-        } else if isFirst, searchesAtLaunch || searchesContinuously {
-            search(isAskedFor: false)
-        }
+        handle(.asked)
     }
 
     /// Looks again (pull to refresh), and returns once the first answers have had a moment to
     /// arrive, so the refresh indicator means something.
     public func refreshDiscovery() async {
         startDiscovery()
-        await firstAnswersTask?.value
+        for await isAwaited in Observations({ self.search.awaitsFirstAnswers }) where !isAwaited { return }
     }
 
-    public func stopDiscovery() {
-        cancelDiscovery()
-        found = []
-        discoveryState = .idle
+    /// Says whether a session covers the library. The network is left alone for as long as it does.
+    public func sessionCoversLibrary(_ isCovered: Bool) {
+        handle(.covered(isCovered))
     }
 
-    private func cancelDiscovery() {
-        discoveryTask?.cancel()
-        discoveryTask = nil
-        firstAnswersTask?.cancel()
-        firstAnswersTask = nil
-        start = nil
-        denialTask?.cancel()
-        denialTask = nil
-        searchLimitTask?.cancel()
-        searchLimitTask = nil
-        reported = []
-        gathered = []
+    // MARK: App life cycle
+
+    /// The first time, the search of ``searchesAtLaunch`` starts. Later, one that was paused resumes, and
+    /// one that was refused tries again: access can have been allowed in Settings.
+    public func applicationDidBecomeActive() {
+        handle(.becameActive(searchesAtLaunch: searchesAtLaunch))
     }
 
-    private func show(_ computers: [DiscoveredComputer]) {
-        reported = computers
-        gathered = Self.merging(computers, into: gathered)
-        found = discoveryState == .searched ? result : Self.merging(computers, into: found)
-        if discoveryState == .searched, outcome == .found(0), !found.isEmpty { report(.found(found.count)) }
+    /// The system's questions take the app out of front as well, some only for the moment in which they
+    /// are answered (the one about notifications, iOS 27.3 simulator). A search goes on behind them.
+    public func applicationWillResignActive() {
+        handle(.resignedActive)
     }
 
-    /// Nothing is reported while the app is away from a search that starts over on return.
-    private func report(_ new: SearchOutcome) {
-        guard isAskedFor, !wasInterrupted, outcome != new else { return }
-        outcome = new
-        onOutcome?(new)
+    public func applicationDidEnterBackground() {
+        handle(.enteredBackground)
     }
 
-    /// Both lists as one, in the order of ``DiscoveredComputer/isListed(_:before:)``. A computer that
-    /// is in both is taken from `new`, since it may have been renamed.
-    private static func merging(_ new: [DiscoveredComputer], into old: [DiscoveredComputer]) -> [DiscoveredComputer] {
-        let ids = Set(new.map(\.id))
-        return (old.filter { !ids.contains($0.id) } + new).sorted(by: DiscoveredComputer.isListed(_:before:))
+    private func handle(_ event: LibrarySearch.Event) {
+        for effect in search.handle(event) {
+            switch effect {
+            case .browse:
+                browsing?.cancel()
+                browsing = Task { [weak self, discovery] in
+                    for await event in discovery.browse() {
+                        guard let self, !Task.isCancelled else { return }
+                        self.handle(.discovery(event))
+                    }
+                }
+            case .stopBrowsing:
+                browsing?.cancel()
+                browsing = nil
+            case .start(let wait):
+                waits[wait]?.cancel()
+                waits[wait] = Task { [weak self, clock] in
+                    try? await clock.sleep(for: wait.duration)
+                    guard let self, !Task.isCancelled else { return }
+                    self.handle(.timeIsUp(wait))
+                }
+            case .cancel(let wait):
+                waits.removeValue(forKey: wait)?.cancel()
+            case .announce(let outcome):
+                onOutcome?(outcome)
+            }
+        }
     }
 }

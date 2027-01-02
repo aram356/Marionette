@@ -91,11 +91,7 @@ struct SettingsView: View {
                     Text("Clipboard Sharing")
                 }
                 Section("Local Network") {
-                    Toggle("Search Continuously", isOn: $library.searchesContinuously)
-                        .accessibilityIdentifier("search-continuously")
-                    // A continuous search starts with the app.
-                    Toggle("Search at Startup", isOn: library.searchesContinuously ? .constant(true) : $library.searchesAtLaunch)
-                        .disabled(library.searchesContinuously)
+                    Toggle("Search at Startup", isOn: $library.searchesAtLaunch)
                         .accessibilityIdentifier("search-at-startup")
                 }
                 Section {

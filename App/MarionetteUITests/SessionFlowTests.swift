@@ -300,31 +300,31 @@ final class SessionFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["refresh"].firstMatch.isEnabled)
     }
 
-    /// A library window that another one covers is not the app leaving the front. Taken for that, it would
-    /// mark the search as interrupted, and the next return to the app would start one nobody asked for.
+    /// Each time the library begins to look, this network has a computer of its own.
     @MainActor
-    func testCoveringALibraryWindowLeavesNoSearchForLaterOnIPad() throws {
+    func testASearchPausesInTheBackgroundAndResumes() {
+        let app = XCUIApplication.marionette(scenario: "numbered-searches")
+        app.buttons["search-network"].waitToExist().tap()
+        app.buttons["discovered-Search 1"].waitToExist()
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 20))
+        app.activate()
+        app.buttons["discovered-Search 2"].waitToExist()
+        // It shows who is there now, and not the computer of the first time any more.
+        XCTAssertTrue(app.buttons["discovered-Search 1"].waitForNonExistence(timeout: 10))
+    }
+
+    /// A library window that another one covers is not the app leaving the screen.
+    @MainActor
+    func testASecondLibraryWindowLeavesTheSearchAloneOnIPad() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "windows of their own are an iPad feature")
         let app = XCUIApplication.marionette(scenario: "numbered-searches", extra: ["-MarionetteSecondWindow"])
         app.buttons["search-network"].waitToExist().tap()
         let libraries = app.navigationBars.matching(identifier: "Computers")
         let opened = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in libraries.count == 2 }, object: nil)
         XCTAssertEqual(XCTWaiter().wait(for: [opened], timeout: 10), .completed, "a second library window should open")
-        // The search, which may have started over as the window opened, ends after 10 s. Nothing on
-        // screen says so.
-        Thread.sleep(forTimeInterval: 12)
-        let found = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'discovered-Search '"))
-        let searches = found.allElementsBoundByIndex.map(\.identifier)
-        XCTAssertFalse(searches.isEmpty)
-
-        let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
-        settings.activate()
-        XCTAssertTrue(settings.wait(for: .runningForeground, timeout: 20))
-        app.activate()
-        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 20))
-        // Each search finds a computer of its own, and shows it after 1.5 s.
-        let another = found.matching(NSPredicate(format: "NOT (identifier IN %@)", searches)).firstMatch
-        XCTAssertFalse(another.waitForExistence(timeout: 5), "coming back to the app started a search")
+        app.buttons["discovered-Search 1"].firstMatch.waitToExist()
+        XCTAssertFalse(app.buttons["discovered-Search 2"].firstMatch.waitForExistence(timeout: 5), "the search began again")
     }
 
     /// At the largest text size the whole empty library is taller than a phone's screen.
@@ -513,27 +513,16 @@ final class SessionFlowTests: XCTestCase {
     func testSearchingUnaskedIsOffUntilTurnedOn() {
         let app = XCUIApplication.marionette()
         app.openSettings()
-        let atStartup = app.switches["search-at-startup"], continuously = app.switches["search-continuously"]
-        /// Taps again only if nothing came of it: the simulators lose a tap now and then.
-        func flip(_ setting: XCUIElement, to value: String) {
-            for _ in 0..<3 {
-                setting.switches.firstMatch.exists ? setting.switches.firstMatch.tap() : setting.tap()
-                let flipped = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", value), object: setting)
-                if XCTWaiter().wait(for: [flipped], timeout: 4) == .completed { return }
-            }
-            XCTFail("\(setting) did not turn to \(value)")
-        }
+        let atStartup = app.switches["search-at-startup"]
         for _ in 0..<6 where !atStartup.isHittable { app.swipeUp() }
         XCTAssertEqual(atStartup.waitToExist().value as? String, "0")
-        XCTAssertEqual(continuously.value as? String, "0")
-        flip(continuously, to: "1")
-        // A continuous search starts with the app, whatever was chosen for startup.
+        // Again only if nothing came of it: the simulators lose a tap now and then.
+        for _ in 0..<3 where atStartup.value as? String == "0" {
+            atStartup.switches.firstMatch.exists ? atStartup.switches.firstMatch.tap() : atStartup.tap()
+            let flipped = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == '1'"), object: atStartup)
+            _ = XCTWaiter().wait(for: [flipped], timeout: 4)
+        }
         XCTAssertEqual(atStartup.value as? String, "1")
-        XCTAssertFalse(atStartup.isEnabled)
-        flip(continuously, to: "0")
-        XCTAssertEqual(atStartup.value as? String, "0")
-        flip(atStartup, to: "1")
-        XCTAssertEqual(continuously.value as? String, "0")
     }
 
     @MainActor

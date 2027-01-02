@@ -612,7 +612,7 @@ final class LiveConnectionTests: XCTestCase {
         if allow.waitForExistence(timeout: 20) {
             print("LIVE LOCAL NETWORK QUESTION: asked at the first search")
             save(app, "device-local-network-question")
-            // Longer than a search lasts.
+            // Long enough for a search that does not wait for the answer to have given up.
             Thread.sleep(forTimeInterval: 12)
             allow.tap()
         } else {

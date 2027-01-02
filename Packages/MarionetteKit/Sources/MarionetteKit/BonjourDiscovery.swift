@@ -115,6 +115,10 @@ enum BonjourMapping {
 /// computers and not before. The app's Info.plist must list the service type and
 /// ``NetworkBonjourBrowser/accessServiceType`` under `NSBonjourServices`, and explain itself in
 /// `NSLocalNetworkUsageDescription`.
+///
+/// It keeps trying for as long as the stream is iterated, whether browsing fails or the system refuses
+/// it. The system asks once per install and then refuses at once, so access that is allowed later, in
+/// Settings or behind the question, is noticed without the app asking anybody.
 public struct BonjourDiscoveryProvider: DiscoveryProvider {
     public var serviceType: String
     /// The back end discovered machines are saved with. Screen Sharing by default: its connection
@@ -124,7 +128,7 @@ public struct BonjourDiscoveryProvider: DiscoveryProvider {
     /// How long to wait before asking an advertised machine for its address again, by attempt
     /// (1 for the first retry). A machine that does not answer at once (one waking from sleep, or
     /// asked while this app was suspended) is asked again for as long as it is advertised. Browsing that
-    /// fails before the system has said whether the app has access waits as long.
+    /// fails waits as long. After a refusal the wait is always the first: what ends it is a person.
     let retryDelay: @Sendable (Int) -> Duration
 
     public init(serviceType: String = "_rfb._tcp", backendID: String = BackendID.appleScreenSharing) {
@@ -193,7 +197,7 @@ public struct BonjourDiscoveryProvider: DiscoveryProvider {
         private enum Input: Sendable {
             case access(BonjourAccess)
             case browse(BonjourBrowseEvent)
-            case browseAgain
+            case tryAgain
             case resolved(BonjourService, BonjourAddress?)
         }
 
@@ -202,26 +206,39 @@ public struct BonjourDiscoveryProvider: DiscoveryProvider {
             let (browser, serviceType, backendID, retryDelay) = (browser, serviceType, backendID, retryDelay)
             let task = Task {
                 defer { output.finish() }
-                await withTaskGroup(of: Void.self) { group in
+                // Tries go on for as long as the stream does: the group must not keep the ones that are over.
+                await withDiscardingTaskGroup { group in
                     let (inputs, input) = AsyncStream<Input>.makeStream()
-                    // Side by side: a browser says nothing while the system asks the person, nor when it
-                    // is allowed to browse a network without machines.
-                    group.addTask { input.yield(.access(await browser.access())) }
                     var hasAccess = false
-                    /// The browser has failed or been refused before the system's answer.
-                    var hasStopped = false
+                    var (isAsking, isBrowsing, willTryAgain) = (false, false, false)
                     var failures = 0
+                    func ask() {
+                        isAsking = true
+                        group.addTask { input.yield(.access(await browser.access())) }
+                    }
                     func browse() {
-                        hasStopped = false
+                        isBrowsing = true
                         group.addTask {
                             for await event in browser.browse(type: serviceType) { input.yield(.browse(event)) }
                         }
                     }
                     func begin() {
                         hasAccess = true
-                        if hasStopped { browse() }
+                        if !isBrowsing { browse() }
                         output.yield(.started)
                     }
+                    /// One at a time: browsing and the question about access can both be refused.
+                    func tryAgain(after delay: Duration) {
+                        guard !willTryAgain else { return }
+                        willTryAgain = true
+                        group.addTask {
+                            try? await Task.sleep(for: delay)
+                            input.yield(.tryAgain)
+                        }
+                    }
+                    // Side by side: a browser says nothing while the system asks the person, nor when it
+                    // is allowed to browse a network without machines.
+                    ask()
                     browse()
                     var advertised = Set<BonjourService>()
                     var resolving = Set<BonjourService>()
@@ -234,9 +251,17 @@ public struct BonjourDiscoveryProvider: DiscoveryProvider {
                         reported = computers
                         output.yield(.results(computers))
                     }
-                    loop: for await item in inputs {
+                    func refuse() {
+                        hasAccess = false
+                        // Only a machine that answers from now on shows that the app may look.
+                        resolved = [:]
+                        output.yield(.permissionDenied)
+                        tryAgain(after: retryDelay(1))
+                    }
+                    for await item in inputs {
                         switch item {
                         case .browse(.services(let services)):
+                            failures = 0
                             advertised = services
                             resolved = resolved.filter { services.contains($0.key) }
                             failedResolves = failedResolves.filter { services.contains($0.key) }
@@ -246,33 +271,22 @@ public struct BonjourDiscoveryProvider: DiscoveryProvider {
                             }
                             report()
                         case .access(let access):
+                            isAsking = false
                             // A machine that has answered settles it.
                             guard !hasAccess else { continue }
-                            if access == .refused {
-                                output.yield(.permissionDenied)
-                                break loop
-                            }
-                            begin()
+                            if access == .refused { refuse() } else { begin() }
                         case .browse(.permissionDenied):
-                            output.yield(.permissionDenied)
-                            if hasAccess { break loop }
-                            hasStopped = true
+                            isBrowsing = false
+                            refuse()
                         case .browse(.failed):
-                            // Nothing can be found any more; say so rather than show stale machines.
-                            advertised = []
-                            resolved = [:]
-                            report()
-                            if hasAccess { break loop }
-                            // Ending here would give up the answer that is still to come.
-                            hasStopped = true
+                            // Says nothing about who is there: the machines stay until browsing does.
+                            isBrowsing = false
                             failures += 1
-                            let delay = retryDelay(failures)
-                            group.addTask {
-                                try? await Task.sleep(for: delay)
-                                input.yield(.browseAgain)
-                            }
-                        case .browseAgain:
-                            if hasStopped { browse() }
+                            tryAgain(after: retryDelay(failures))
+                        case .tryAgain:
+                            willTryAgain = false
+                            if !hasAccess, !isAsking { ask() }
+                            if !isBrowsing { browse() }
                         case .resolved(let service, let address):
                             guard advertised.contains(service) else {
                                 resolving.remove(service)

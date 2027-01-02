@@ -10,13 +10,17 @@ import Observation
 public final class SessionStore {
     public private(set) var sessions: [SessionModel] = []
     /// The session shown full screen over the library.
-    public var presented: SessionModel?
+    public var presented: SessionModel? {
+        didSet { onPresentedChange?(presented != nil) }
+    }
     /// A computer whose editor should open, set when a failed session asks to edit its connection.
     public var editRequest: UUID?
 
     @ObservationIgnored private let makeDependencies: () -> SessionModel.Dependencies
     /// Called when a session closes, so the library can refresh thumbnails and dates.
     @ObservationIgnored public var onSessionClosed: (() -> Void)?
+    /// Called with whether a session covers the library, when that may have changed.
+    @ObservationIgnored public var onPresentedChange: ((Bool) -> Void)?
 
     /// Told of every session that connects, and of its end.
     @ObservationIgnored private let support: SupportPrompts?

@@ -276,12 +276,9 @@ import Testing
         let typed = try #require(await editor.save())
         #expect(library.discovered.count == 2)
         #expect(library.items.first { $0.id == typed.id }?.isOnline == true)
-        library.stopDiscovery()
-        #expect(library.discoveryState == .idle)
-        #expect(library.items.first?.isOnline == false)
     }
 
-    @Test func aSearchThatFindsNothingEnds() async throws {
+    @Test(.timeLimit(.minutes(1))) func aSearchThatFindsNothingEnds() async throws {
         let (library, _) = try makeLibrary(discovery: SimulatedDiscoveryProvider(computers: [], delay: .milliseconds(5)))
         await library.refreshDiscovery()
         #expect(library.discoveryState == .searched)

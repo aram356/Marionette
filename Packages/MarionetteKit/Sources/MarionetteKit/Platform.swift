@@ -359,8 +359,8 @@ public enum DiscoveryEvent: Sendable, Hashable {
     case started
     /// The complete current set of results; replaces the previous one.
     case results([DiscoveredComputer])
-    /// The app may not use the local network. Ends the stream, unless the system still waits for the
-    /// person's answer: ``started`` follows then if they allow it.
+    /// The app may not use the local network, or not before the person has answered the system's
+    /// question. ``started`` follows once it may. Until then this can come again with each try.
     case permissionDenied
 }
 
@@ -403,7 +403,6 @@ public struct SimulatedDiscoveryProvider: DiscoveryProvider {
                 guard !Task.isCancelled else { return }
                 if denies {
                     continuation.yield(.permissionDenied)
-                    continuation.finish()
                     return
                 }
                 // Results trickle in, as they do with Bonjour.
